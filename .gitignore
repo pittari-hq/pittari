@@ -1,0 +1,26 @@
+# Python / CLI
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Web
+node_modules/
+web/dist/
+web/.vite/
+*.tsbuildinfo
+
+# Local Pittari artifacts & bundles
+*.pittari.tar.zst
+*.bundle
+.pittari/
+.env
+.env.local
+.DS_Store

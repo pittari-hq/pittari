@@ -1,0 +1,60 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { api, type User } from "../api";
+
+interface AuthContextValue {
+  user: User | null;
+  loading: boolean;
+  refreshUser: () => Promise<void>;
+  register: (input: { name: string; email: string; password: string }) => Promise<User>;
+  login: (input: { email: string; password: string }) => Promise<User>;
+  logout: () => Promise<void>;
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null);
+
+export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const refreshUser = useCallback(async () => {
+    try {
+      const u = await api.getCurrentUser();
+      setUser(u);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshUser();
+  }, [refreshUser]);
+
+  const register = useCallback(async (input: { name: string; email: string; password: string }) => {
+    const u = await api.register(input);
+    setUser(u);
+    return u;
+  }, []);
+
+  const login = useCallback(async (input: { email: string; password: string }) => {
+    const u = await api.login(input);
+    setUser(u);
+    return u;
+  }, []);
+
+  const logout = useCallback(async () => {
+    await api.logout();
+    setUser(null);
+  }, []);
+
+  return (
+    <AuthContext.Provider value={{ user, loading, refreshUser, register, login, logout }}>
+      {children}
+    </AuthContext.Provider>
+  );
+}
+
+export function useAuth(): AuthContextValue {
+  const ctx = useContext(AuthContext);
+  if (!ctx) throw new Error("useAuth must be used within AuthProvider");
+  return ctx;
+}

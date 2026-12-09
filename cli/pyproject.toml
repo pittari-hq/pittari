@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pittari"
+version = "0.1.0"
+description = "Open-source CLI to collect AI coding traces & git provenance, scrub secrets, and package verifiable RL post-training datasets."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "pyarrow>=15.0",
+    "zstandard>=0.22",
+    "rich>=13.7",
+]
+keywords = [
+    "ai-agents",
+    "traces",
+    "post-training",
+    "rl",
+    "parquet",
+    "claude-code",
+    "cursor",
+    "codex",
+    "antigravity",
+    "grok",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+pittari = "pittari.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pittari"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
