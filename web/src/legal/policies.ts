@@ -1,70 +1,78 @@
+// Draft copy written to match what the product does today. It has not been
+// reviewed by a lawyer and should be before real sellers accept it.
+//
+// Still to decide, then add here (none of these can be written truthfully yet):
+// - How a sale that includes several sellers' tasks is split (seller agreement 4).
+// - What happens to a sale made before a payout method is on file (seller agreement 5).
+// - How long a buyer's license lasts, and whether a buyer may share a task or keep a preview.
+// - When deleted projects, accounts, repo copies and tasks are erased, including from backups,
+//   and how long unclaimed uploads and account or payment records are kept (privacy 7).
+// - What happens to repo copies and tasks when GitHub access is removed (terms 3).
+// - The payout provider, what each provider receives, and a privacy contact address.
+// Bump a version whenever its text changes: acceptance is recorded per version.
 export const POLICY_VERSIONS = {
-  usageAgreement: "2026-01",
-  privacyPolicy: "2026-01",
-  sellerLicensing: "2026-01",
+  usageAgreement: "2026-12-10",
+  privacyPolicy: "2026-12-10",
+  sellerLicensing: "2026-12-10",
 } as const;
 
 export interface PolicyDocument {
   id: "usage" | "privacy" | "seller";
+  /** Shown as the heading when the document is opened. */
   title: string;
+  /** The checkbox reads "{checkLabel} {linkLabel}", for example "I accept the terms of use". */
+  checkLabel: string;
+  linkLabel: string;
   version: string;
-  summary: string;
-  bullets: string[];
   fullText: string[];
 }
 
 export const POLICY_DOCUMENTS: PolicyDocument[] = [
   {
     id: "usage",
-    title: "Pittari Usage & Platform Agreement",
+    title: "Terms of use",
+    checkLabel: "I accept the",
+    linkLabel: "terms of use",
     version: POLICY_VERSIONS.usageAgreement,
-    summary:
-      "Governs your use of the open-source Pittari CLI and Pittari marketplace platform, including repository review controls and account security.",
-    bullets: [
-      "You control which repositories and traces are submitted; Phase-1 uploads contain redacted traces only.",
-      "Pittari transforms approved traces and commit histories into standalone RL evaluation and training tasks.",
-      "You retain ownership of your original codebases; Pittari receives a revocable processing license until a task dataset is sold.",
-    ],
     fullText: [
-      "1. Scope of Service. Pittari provides open-source trace collection tooling and a managed processing and brokerage platform that converts approved developer-agent coding trajectories and git histories into structured, verifiable reinforcement learning (RL) tasks for AI research buyers.",
-      "2. Two-Phase Approval. Initial CLI trace uploads include redacted transcripts and repository metadata only. Repository source code and commit histories are ingested only for repositories you explicitly approve via GitHub read-only grant or `pittari push-repos`.",
-      "3. Account & Accurate Representation. You agree to submit only repositories and traces that you own or have clear legal authority to license (such as personal projects, sole-proprietor work, or permissively licensed repositories you authored). Pittari automatically flags likely organization or employer-owned repositories to help you exclude them.",
+      "1. What Surrender AI does. Surrender AI turns AI coding sessions, and the repos they ran in, into tasks that AI labs license to train and test their models. The command-line tool that collects your sessions is open source. Surrender AI runs the service that builds, lists and sells the tasks.",
+      "2. What you upload. The command-line tool uploads your sessions: your prompts, the AI's replies, the commands it ran and their output, and any file contents that appear in them. Before upload, and on your computer, it removes the secrets it recognises: API keys, tokens, private keys and passwords in known formats. Secrets it misses reach Surrender AI, along with any names, email addresses and file paths in your sessions. Surrender AI redacts on its servers before a buyer sees anything.",
+      "3. Repos. The command-line tool uploads session logs, including Aider chat logs stored in a repo. Logs can contain code. To identify a local repo, the tool reads only its top folder path and remote URL. For repos you pick on GitHub, the read-only Surrender AI app copies code and full commit history, including all branches, tags and pull request commits. It also reads pull requests, reviews, comments and issues. It skips GitHub Discussions and wikis. You can change your picks or remove the app on GitHub at any time.",
+      "4. What you may share. Share only sessions and repos that you own or have the right to license. That includes what other people added to a repo: their commits, pull requests, reviews, comments and issues. Don't share work that belongs to an employer or a client unless they have agreed in writing. You are responsible for what you share.",
+      "5. Your account. Keep your sign-in details to yourself. Surrender AI may suspend an account that breaks these terms.",
     ],
   },
   {
     id: "privacy",
-    title: "Privacy & Zero-Unauthorized-Sharing Policy",
+    title: "Privacy policy",
+    checkLabel: "I've read the",
+    linkLabel: "privacy policy",
     version: POLICY_VERSIONS.privacyPolicy,
-    summary:
-      "Your data is never shared with third parties without your explicit permission. Buyer previews are always partial and deeply anonymized, and you can delete everything at any time.",
-    bullets: [
-      "Never shared without explicit permission — all listings stay strictly private until you toggle buyer visibility on.",
-      "Prospective buyers only ever see partial, anonymized samples (never your raw repo, name, email, or GitHub handle).",
-      "Two-stage scrubbing: local client-side redaction + server-side deep de-identification and identifier aliasing.",
-      "One-click permanent deletion at any time immediately purges stored traces, repo bundles, and generated tasks.",
-    ],
     fullText: [
-      "1. No Unauthorized Third-Party Sharing. Pittari will never sell, share, expose, or grant third-party access to your raw traces, git bundles, or derived tasks without your explicit, recorded permission in your dashboard.",
-      "2. Partial Anonymized Samples Only. When you choose to market or share your listing link with prospective buyers, buyers receive access exclusively to partial, de-identified task samples. All detected secrets, API keys, emails, local paths, git author metadata, and original repository identifiers are stripped and replaced with synthetic aliases.",
-      "3. Right to Permanent Deletion. You may revoke access to any individual repository or permanently delete your entire listing and associated artifacts at any time from your dashboard. Upon deletion, Pittari immediately removes all raw bundles, git objects, and unpublished task artifacts from encrypted storage and invalidates all share links.",
+      "1. What we collect. We collect your account email, the sessions you upload, each session's folder path and repo remote URL, and records of what you do in Surrender AI, such as when you accept these agreements. From repos you pick, we copy code and full commit history across all branches, tags and pull requests. This includes code later deleted and commit authors' names and emails. We read pull requests, reviews, issues and comments on lines, in conversations and on commits. We collect the GitHub usernames of the people who wrote them, including other contributors. We skip GitHub Discussions and wikis. If you request a custom quote, we collect your full name and your answers about your dataset: its size, data types, industries and primary language, and whether you have permission to license it.",
+      "2. How we use it. To build tasks from your sessions and repos, estimate what they may earn, show you your listing, sell your tasks when you allow it, and pay you. If you request a custom quote, our team reviews your request to prepare your quote and replies to the email address on your account.",
+      '3. What buyers see. Buyers see nothing of a task until you list it. Each task has its own "Listed" switch in the "Tasks" tab on "Your listings". While a task is listed, Surrender AI may show buyers its redacted sample, and a buyer who licenses it receives the redacted task. Buyers never receive your raw uploads. Turning the switch off stops new previews and licenses for that task. Buyers keep licenses they already hold.',
+      '4. Redaction. Before a buyer sees a sample or a task, Surrender AI replaces the secrets, email addresses, names, GitHub usernames, file paths and repo names it detects with placeholders. Buyers can see code from your sessions and selected repos, plus text you or others wrote in sessions, commits, pull requests, reviews, comments and issues. Redaction can miss secrets and identifying details. Before you list a task, expand its row in the "Tasks" tab on "Your listings" and open "Buyer sample" if it has one. A buyer who licenses a task receives the full redacted task, including material outside the sample.',
+      "5. No contact with buyers. Surrender AI never puts buyers and sellers in contact, and does not give buyers your name, email address or GitHub username.",
+      "6. Service providers. Surrender AI uses other companies for hosting, email and payments, and shares with them what they need to provide those services.",
+      "7. Deleting. You can delete a project or your account at any time in Settings. Deleting a project takes its tasks off sale and deletes those tasks, its uploaded sessions, its bounty submissions, and everything Surrender AI copied from its repo. Deleting your account also deletes all its projects, listings, and associated data. Buyers keep their licenses.",
     ],
   },
   {
     id: "seller",
-    title: "Seller Licensing, Payouts & Commercial Shield Policy",
+    title: "Seller agreement",
+    checkLabel: "I accept the",
+    linkLabel: "seller agreement",
     version: POLICY_VERSIONS.sellerLicensing,
-    summary:
-      "80% of sale proceeds paid within 7 days. Pittari's 20% fee covers task engineering, anonymization, blinded buyer brokerage, payment handling, and commercial/legal intermediary cover.",
-    bullets: [
-      "80% Seller Payout / 20% Pittari Fee — paid within 7 calendar days of cleared buyer settlement.",
-      "Blinded Representation: Pittari markets, evaluates, and negotiates under Pittari's entity without disclosing your personal identity to buyers.",
-      "Commercial & Legal Intermediary Shield: Pittari acts as merchant of record, handles enterprise NDAs, standardized data licensing agreements, buyer compliance audits, and contractual liability caps.",
-      "Zero work required from you after sharing traces and approving repos.",
-    ],
     fullText: [
-      "1. Revenue Share & 7-Day Payouts. Upon completion of a dataset sale that includes tasks derived from your listing, Pittari remits 80% of net sale proceeds to your designated payout account within 7 calendar days.",
-      "2. What Pittari's 20% Fee Covers. Pittari's 20% commission funds end-to-end turnkey delivery: (a) automated and human-verified RL task extraction, rubric construction, and environment verification; (b) multi-pass secret scrubbing and de-identification; (c) outbound marketing, benchmark evaluation, and pricing negotiation with frontier AI lab buyers; (d) invoicing, payout disbursement, and tax reporting; and (e) blinded commercial intermediation.",
-      "3. Blinded Brokerage & Commercial Risk Shield. Pittari enters into commercial licensing agreements directly with AI lab buyers as the merchant of record and licensing counterparty. Your personal name, email, and original repository identities are shielded from buyers throughout evaluation, negotiation, and licensing, insulating you from direct enterprise procurement exposure and buyer-side legal friction under Pittari's standardized commercial license framework.",
+      "1. Your rights. You keep any rights you already have in your sessions and repos. You give Surrender AI non-exclusive permission to process them and build tasks from them. While a task is listed, Surrender AI may show buyers its redacted sample and license the redacted task to AI labs to train and test models.",
+      '2. Listing a task. Surrender AI can offer a task to buyers only while its "Listed" switch is on. You can turn the switch off at any time. Turning it off does not change existing licenses.',
+      "3. Buyers sign with Surrender AI. Surrender AI is the party that licenses tasks to each buyer. You are not a party to that license, and Surrender AI does not tell buyers who you are.",
+      "4. Your share. You receive 80% of what a buyer pays for your tasks and Surrender AI keeps 20%. When a sale includes tasks from more than one seller, your 80% applies to the part of the price that Surrender AI attributes to your tasks.",
+      "5. When you are paid. Surrender AI pays you within 7 days of each sale, to the payout method you provide.",
+      "6. What the 20% covers. Building and testing tasks, redaction, finding buyers and negotiating with them, handling payments, and being the party that contracts with buyers.",
+      "7. Estimates. Task estimates show a range of possible sale prices. Listing estimates and quotes show a range of possible earnings, after Surrender AI's 20% fee. A task may sell outside its range or never sell. These ranges aren't offers or guarantees.",
+      "8. Taxes. You are responsible for any tax due on what Surrender AI pays you.",
     ],
   },
 ];

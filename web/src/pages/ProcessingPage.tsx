@@ -1,194 +1,106 @@
 import { useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { motion } from "framer-motion";
-import {
-  CheckCircle2,
-  Clock,
-  FastForward,
-  Loader2,
-  Mail,
-  Sparkles,
-  TrendingUp,
-} from "lucide-react";
-import { api, IS_MOCK_MODE, type Listing } from "../api";
+import { Check, Loader2 } from "lucide-react";
+import { api, IS_MOCK_MODE } from "../api";
 import { useAuth } from "../context/AuthContext";
-import { Layout } from "../components/Layout";
-import { OnboardingStepper } from "../components/OnboardingStepper";
+import { useListing } from "../hooks/useListing";
+import { FlowShell } from "../components/Shell";
+import { cx, Loading, TextButton } from "../components/ui";
+import { formatUsdRange } from "../lib/money";
+import { pathFor } from "../lib/routes";
 
 export function ProcessingPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const [listing, setListing] = useListing(id, "processing");
 
-  const [listing, setListing] = useState<Listing | null>(null);
-  const [simulating, setSimulating] = useState(false);
-
+  // Processing takes days, but if this tab is still open when it finishes, move on.
   useEffect(() => {
-    void api
-      .getListing(id)
-      .then((l) => {
-        if (l.status === "ready") {
-          navigate(`/listings/${l.id}`, { replace: true });
-        } else {
-          setListing(l);
-        }
-      })
-      .catch(() => navigate("/claim/demo"));
-  }, [id, navigate]);
+    if (!listing) return;
+    const timer = setInterval(() => {
+      api.getListing(id).then(
+        (latest) => {
+          if (latest.status === "ready")
+            navigate(pathFor(latest), { replace: true });
+          else setListing(latest);
+        },
+        () => undefined,
+      );
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [listing, id, navigate, setListing]);
 
-  const handleSimulateFinish = async () => {
-    setSimulating(true);
-    try {
-      await api.simulateProcessingComplete(id);
-      navigate(`/listings/${id}`);
-    } finally {
-      setSimulating(false);
-    }
-  };
+  const [skipping, setSkipping] = useState(false);
 
   if (!listing) {
     return (
-      <Layout>
-        <div className="max-w-4xl mx-auto px-4 py-16 text-center text-sm text-stone-500">
-          Calculating rough earnings estimate...
-        </div>
-      </Layout>
+      <FlowShell step={7}>
+        <Loading />
+      </FlowShell>
     );
   }
 
-  const v = listing.valuation;
-
   return (
-    <Layout>
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-8">
-        <OnboardingStepper currentStep={5} />
-
-        {/* Hero Estimate Card */}
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="rounded-2xl bg-[#111318] text-white p-6 sm:p-8 shadow-xl space-y-6"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="inline-flex items-center gap-1.5 text-xs font-mono text-emerald-400">
-                <TrendingUp className="w-4 h-4" />
-                <span>Rough Earnings Estimate (Your 80% Net Payout)</span>
-              </div>
-              <div className="text-4xl sm:text-5xl font-mono font-semibold tracking-tight text-white">
-                ${v.sellerNetMinUsd.toLocaleString()} – ${v.sellerNetMaxUsd.toLocaleString()}
-              </div>
-              <p className="text-xs text-stone-400">
-                Estimated gross sale value: ${v.grossMinUsd.toLocaleString()}–$
-                {v.grossMaxUsd.toLocaleString()} • Pittari takes 20% upon sale • You receive 80%
-                within 7 days.
-              </p>
-            </div>
-            <div className="rounded-xl bg-stone-900 border border-stone-800 px-4 py-3 text-right shrink-0">
-              <div className="text-[11px] text-stone-400">Projected Yield</div>
-              <div className="text-xl font-mono font-semibold text-emerald-400">
-                {v.estimatedTasksMin}–{v.estimatedTasksMax} tasks
-              </div>
-              <div className="text-[11px] text-stone-400">
-                from {v.qualifyingSessions} high-signal sessions
-              </div>
-            </div>
-          </div>
-
-          {/* Factor Breakdown */}
-          <div className="grid sm:grid-cols-2 gap-3 pt-4 border-t border-stone-800">
-            {v.factors.map((f) => (
-              <div
-                key={f.label}
-                className="rounded-lg bg-stone-900/80 border border-stone-800 p-3 flex items-start justify-between gap-3"
-              >
-                <div>
-                  <div className="text-xs font-medium text-stone-100">{f.label}</div>
-                  <div className="text-[11px] text-stone-400 mt-0.5">{f.detail}</div>
-                </div>
-                <span className="text-xs font-mono font-semibold px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800/70 shrink-0">
-                  {f.multiplier}
-                </span>
-              </div>
-            ))}
-          </div>
-        </motion.div>
-
-        {/* Email Notice */}
-        <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <Mail className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <h2 className="text-sm font-semibold text-emerald-950">
-                Your traces &amp; repos are now processing — nothing else needed from you.
-              </h2>
-              <p className="text-xs text-emerald-900/90 leading-relaxed">
-                We&apos;ll send an email to{" "}
-                <strong className="font-mono">{user?.email || "your account email"}</strong> as soon
-                as your RL tasks and anonymized buyer samples are ready ({listing.processingEtaText}
-                ). Nothing will be shared with buyers until you review and approve them.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Processing Pipeline Stages */}
-        <div className="rounded-2xl bg-white border border-stone-200 p-6 space-y-4 shadow-2xs">
-          <div className="flex items-center justify-between">
-            <h3 className="font-semibold text-sm text-[#111318] flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-700" />
-              <span>Automated Task Extraction &amp; Anonymization Pipeline</span>
-            </h3>
-            <span className="text-xs font-mono text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-0.5 rounded-full">
-              Processing in background
-            </span>
-          </div>
-
-          <ol className="space-y-3">
-            {listing.processingStages.map((stage) => (
-              <li
-                key={stage.key}
-                className="flex items-start gap-3 rounded-lg border border-stone-100 bg-stone-50/70 p-3.5"
-              >
-                {stage.status === "completed" ? (
-                  <CheckCircle2 className="w-4.5 h-4.5 text-emerald-600 shrink-0 mt-0.5" />
-                ) : stage.status === "running" ? (
-                  <Loader2 className="w-4.5 h-4.5 text-sky-600 animate-spin shrink-0 mt-0.5" />
-                ) : (
-                  <Clock className="w-4.5 h-4.5 text-stone-400 shrink-0 mt-0.5" />
-                )}
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#111318]">{stage.label}</span>
-                    <span className="text-[11px] font-mono text-stone-500 capitalize">
-                      {stage.status}
-                    </span>
-                  </div>
-                  <p className="text-xs text-stone-600 mt-0.5">{stage.detail}</p>
-                </div>
-              </li>
-            ))}
-          </ol>
-
-          {IS_MOCK_MODE && (
-            <div className="pt-4 border-t border-stone-100 flex flex-col sm:flex-row items-center justify-between gap-3">
-              <p className="text-xs text-stone-500">
-                Running in Local Preview Mode — fast-forward to inspect generated tasks, buyer
-                samples, and the shareable buyer link.
-              </p>
-              <button
-                type="button"
-                disabled={simulating}
-                onClick={handleSimulateFinish}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-emerald-700 text-white text-xs font-medium hover:bg-emerald-800 disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
-              >
-                <FastForward className="w-4 h-4" />
-                <span>Preview Completed Processing</span>
-              </button>
-            </div>
-          )}
+    <FlowShell step={7}>
+      <div className="text-center">
+        <div className="text-[13px] text-mute">Estimated earnings</div>
+        <div className="mt-2 font-display text-[32px] whitespace-nowrap font-semibold leading-none tracking-[-0.02em] tabular-nums sm:text-[40px]">
+          {formatUsdRange(listing.estimate)}
         </div>
       </div>
-    </Layout>
+
+      <ol className="mt-10 divide-y divide-line rounded-xl border border-line bg-panel">
+        {listing.processingStages.map((stage) => (
+          <li
+            key={stage.key}
+            className="flex items-center gap-3 px-4 py-3 text-sm"
+          >
+            <span className="flex size-4 items-center justify-center">
+              {stage.status === "completed" ? (
+                <Check className="size-4 text-ok" aria-label="Done" />
+              ) : stage.status === "running" ? (
+                <Loader2
+                  className="size-4 animate-spin text-fit"
+                  aria-label="In progress"
+                />
+              ) : (
+                <span
+                  className="size-1.5 rounded-full bg-dim"
+                  aria-label="Not started"
+                />
+              )}
+            </span>
+            <span
+              className={cx(
+                stage.status === "queued" ? "text-mute" : "text-paper",
+              )}
+            >
+              {stage.label}
+            </span>
+          </li>
+        ))}
+      </ol>
+
+      <p className="mt-6 text-center text-[13px] text-mute">
+        We'll email <span className="text-paper">{user?.email}</span> when your
+        tasks are ready.
+      </p>
+
+      {IS_MOCK_MODE && (
+        <div className="mt-6 text-center">
+          <TextButton
+            disabled={skipping}
+            onClick={async () => {
+              setSkipping(true);
+              const done = await api.simulateProcessingComplete(id);
+              navigate(pathFor(done));
+            }}
+          >
+            Skip ahead
+          </TextButton>
+        </div>
+      )}
+    </FlowShell>
   );
 }

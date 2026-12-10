@@ -1,232 +1,339 @@
-import { Link } from "react-router-dom";
-import { motion } from "framer-motion";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Link, Navigate, NavLink, useNavigate } from "react-router-dom";
+import { ChevronRight } from "lucide-react";
+import { api, type Bounty, type Listing } from "../api";
+import { useAuth } from "../context/AuthContext";
+import { ProjectList } from "../components/ProjectList";
+import { AppShell } from "../components/Shell";
+import { TaskTable } from "../components/TaskTable";
 import {
-  ArrowRight,
-  GitBranch,
-  Lock,
-  ShieldCheck,
-  Sparkles,
-  Terminal,
-  Trash2,
-  Wallet,
-} from "lucide-react";
-import { Layout } from "../components/Layout";
-import { CopyButton } from "../components/CopyButton";
+  Button,
+  cx,
+  Dialog,
+  ErrorText,
+  errorMessage,
+  Loading,
+  TextButton,
+} from "../components/ui";
+import { useOnReturn, useOpenGitHub } from "../lib/github";
+import { addRanges, formatUsd, formatUsdRange } from "../lib/money";
+import { myProjects, newestFirst } from "../lib/projects";
+import { pathFor, SIGN_IN, START_PATH } from "../lib/routes";
+import { SUBMISSION_STATUS } from "./BountyPage";
+import { LandingPage } from "./LandingPage";
+import { chooseLabel } from "./ReposPage";
+import { UploadPrompt } from "./StartPage";
 
-const SUPPORTED_TOOLS = [
-  "Claude Code",
-  "ChatGPT / Codex CLI",
-  "Cursor",
-  "Antigravity",
-  "Gemini CLI",
-  "Grok CLI",
-  "OpenCode",
-  "Windsurf",
-  "Aider",
+export type ListingType = "tasks" | "projects" | "bounties";
+
+const TABS: Array<{ id: ListingType; label: string; path: string }> = [
+  { id: "tasks", label: "Tasks", path: "/" },
+  { id: "projects", label: "Projects", path: "/projects" },
+  { id: "bounties", label: "Bounties", path: "/bounties" },
 ];
 
-const INSTALL_SNIPPET = "pipx install pittari && pittari upload";
+export const BOUNTIES_INTRO =
+  "Frontier tasks. Submit a solution and get paid immediately when the solution is verified.";
 
-export function HomePage() {
+const LIST =
+  "divide-y divide-line overflow-hidden rounded-xl border border-line bg-panel";
+const ROW =
+  "flex items-center justify-between gap-4 px-4 py-3.5 transition-colors hover:bg-raise";
+
+/** Loads once and keeps the error, so each tab only says what to draw. */
+function useLoaded<T>(load: () => Promise<T>) {
+  const [value, setValue] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    load()
+      .then((loaded) => active && setValue(loaded))
+      .catch((err) => active && setError(errorMessage(err)));
+    return () => {
+      active = false;
+    };
+    // Each tab loads one fixed thing, once.
+  }, []);
+  return { value, error };
+}
+
+/** One thing to do, in place of a list that has nothing in it yet. */
+function EmptyTab({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <Layout>
-      {/* Hero */}
-      <section className="relative overflow-hidden border-b border-stone-200 bg-dot-grid">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-24">
-          <div className="grid lg:grid-cols-12 gap-12 items-center">
-            <motion.div
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.45 }}
-              className="lg:col-span-7 space-y-6"
-            >
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white border border-stone-200 text-xs font-mono text-stone-700 shadow-xs">
-                <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Open-Source CLI • MIT Licensed • 80% Seller Payout</span>
-              </div>
+    <div className="mx-auto max-w-[26rem] pt-6">
+      <h2 className="mb-5 font-display text-xl font-semibold text-paper">
+        {title}
+      </h2>
+      {children}
+    </div>
+  );
+}
 
-              <h1 className="font-editorial text-4xl sm:text-5xl lg:text-[3.4rem] leading-[1.08] tracking-tight text-[#111318]">
-                Turn your AI coding traces into{" "}
-                <span className="italic text-emerald-800">frontier RL tasks</span>—and get paid.
-              </h1>
+function UploadFirst() {
+  return (
+    <EmptyTab title="Upload your AI coding sessions">
+      <UploadPrompt />
+    </EmptyTab>
+  );
+}
 
-              <p className="text-base sm:text-lg text-stone-600 leading-relaxed max-w-2xl">
-                AI labs don&apos;t just need raw code—they need interactive coding tasks with real
-                human course-corrections and verifiable commits. Pittari collects your local traces
-                across every AI tool, scrubs secrets client-side, packages them into turnkey RL
-                tasks, and pays you <strong className="text-[#111318]">80% within 7 days of sale</strong>.
-              </p>
+/**
+ * Every task built from the seller's uploads, in one table. Before there are any,
+ * the next thing to do: upload, connect repos, or wait for tasks to be built.
+ */
+function Tasks({
+  listings,
+  onChange,
+}: {
+  listings: Listing[];
+  onChange: (listing: Listing) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const built = listings.filter((l) => l.status === "ready");
+  const [newest] = newestFirst(listings);
 
-              {/* Install Command */}
-              <div className="bg-[#111318] text-stone-100 rounded-xl p-3.5 sm:p-4 flex items-center justify-between gap-3 shadow-lg max-w-xl">
-                <div className="flex items-center gap-2.5 overflow-x-auto">
-                  <span className="text-emerald-400 font-mono text-sm select-none">$</span>
-                  <code className="text-sm font-mono whitespace-nowrap">{INSTALL_SNIPPET}</code>
+  if (!newest) return <UploadFirst />;
+  if (built.length === 0) {
+    const building = newest.status === "processing";
+    return (
+      <EmptyTab title={building ? "Building tasks" : "Connect your repos"}>
+        <Link
+          to={pathFor(newest)}
+          className="inline-flex h-11 w-full items-center justify-center rounded-lg bg-paper px-5 text-sm font-medium text-ink transition-colors hover:bg-white"
+        >
+          {building ? "View progress" : "Choose repos"}
+        </Link>
+      </EmptyTab>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <ErrorText>{error}</ErrorText>
+      <TaskTable
+        tasks={built.flatMap((l) => l.tasks)}
+        samples={built.flatMap((l) => l.buyerSamples)}
+        onList={(task, listed) => {
+          const owner = built.find((l) => l.tasks.includes(task));
+          if (!owner) return;
+          setError(null);
+          api
+            .setTaskListed(owner.id, task.id, listed)
+            .then(onChange, (err) => setError(errorMessage(err)));
+        }}
+      />
+    </div>
+  );
+}
+
+/** Every repo or folder the seller has uploaded, and the way to connect their repos. */
+function Projects({
+  listings,
+  onChange,
+}: {
+  listings: Listing[];
+  onChange: (listing: Listing) => void;
+}) {
+  const navigate = useNavigate();
+  const projects = myProjects(listings);
+  const newest = newestFirst(listings);
+  const target =
+    newest.find((l) => l.projects.some((p) => p.connected)) ?? newest[0];
+  const openGitHub = useOpenGitHub();
+
+  // Repos can be added or removed on GitHub itself. Loading the upload picks that up.
+  const targetId = target?.id;
+  const refresh = useCallback(() => {
+    if (targetId) api.getListing(targetId).then(onChange, () => undefined);
+  }, [targetId, onChange]);
+  useEffect(refresh, [refresh]);
+  useOnReturn(refresh);
+
+  if (!target) return <UploadFirst />;
+
+  const choose = () => {
+    // An upload still being set up chooses its repos in that flow.
+    if (target.status === "pending_repos") navigate(pathFor(target));
+    else openGitHub(target);
+  };
+
+  return (
+    <section>
+      {projects.some((p) => p.onGitHub) && (
+        <div className="mb-2.5 flex justify-end">
+          {projects.some((p) => p.connected) ? (
+            <TextButton onClick={choose}>
+              {chooseLabel(projects.filter((p) => p.onGitHub))}
+            </TextButton>
+          ) : (
+            <Button size="sm" onClick={choose}>
+              Choose repos on GitHub
+            </Button>
+          )}
+        </div>
+      )}
+      <ProjectList projects={projects} />
+    </section>
+  );
+}
+
+function Bounties() {
+  const { value: bounties, error } = useLoaded(() => api.listBounties());
+  return (
+    <section>
+      <p className="mb-5 text-sm text-mute">{BOUNTIES_INTRO}</p>
+      <ErrorText>{error}</ErrorText>
+      {!bounties && !error && <Loading />}
+      {bounties && (
+        <ul className={LIST}>
+          {bounties.map((bounty: Bounty) => (
+            <li key={bounty.id}>
+              <Link to={`/bounties/${bounty.id}`} className={ROW}>
+                <div>
+                  <div className="text-sm text-paper">{bounty.title}</div>
+                  <div className="mt-0.5 text-[13px] text-mute">
+                    {bounty.field}
+                  </div>
                 </div>
-                <CopyButton
-                  text={INSTALL_SNIPPET}
-                  className="!bg-stone-800 !border-stone-700 !text-stone-100 hover:!bg-stone-700 shrink-0"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <Link
-                  to="/claim/demo"
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-emerald-700 text-white font-medium text-sm hover:bg-emerald-800 transition-colors shadow-xs"
-                >
-                  <span>Try Interactive Listing Flow</span>
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
-                <a
-                  href="#how-it-works"
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-stone-300 bg-white text-stone-800 font-medium text-sm hover:bg-stone-50 transition-colors"
-                >
-                  <span>See What&apos;s Packaged</span>
-                </a>
-              </div>
-            </motion.div>
-
-            {/* Terminal Preview Card */}
-            <motion.div
-              initial={{ opacity: 0, y: 16 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.5, delay: 0.1 }}
-              className="lg:col-span-5"
-            >
-              <div className="rounded-2xl bg-[#111318] text-stone-200 border border-stone-800 shadow-2xl overflow-hidden">
-                <div className="px-4 py-2.5 bg-stone-900/90 border-b border-stone-800 flex items-center justify-between">
-                  <div className="flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-stone-600" />
-                    <span className="w-2.5 h-2.5 rounded-full bg-stone-600" />
-                    <span className="w-2.5 h-2.5 rounded-full bg-stone-600" />
-                  </div>
-                  <span className="text-[11px] font-mono text-stone-400">pittari upload</span>
-                </div>
-                <div className="p-5 font-mono text-xs leading-relaxed space-y-3">
-                  <div className="text-stone-400">$ pittari upload</div>
-                  <div className="space-y-1">
-                    <div className="text-emerald-400">✓ Discovered 54 sessions across 5 AI tools</div>
-                    <div className="text-stone-300 pl-3">
-                      claude-code (24) • cursor (14) • antigravity (8) • codex (5) • grok (3)
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-emerald-400">✓ Scrubbed locally before upload</div>
-                    <div className="text-stone-300 pl-3">
-                      19 secrets, 34 emails, 412 local paths redacted
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-sky-400">✓ Linked 4 git repositories (metadata only)</div>
-                    <div className="text-amber-400 pl-3">
-                      ⚠ 1 likely work repo flagged for review
-                    </div>
-                  </div>
-                  <div className="border border-emerald-800/70 bg-emerald-950/40 rounded-lg p-3 space-y-1.5">
-                    <div className="text-emerald-300 font-semibold">
-                      Rough Est. Payout (Your 80%): $2,460 – $5,740
-                    </div>
-                    <div className="text-stone-400 text-[11px]">
-                      View &amp; claim your listing:
-                    </div>
-                    <Link
-                      to="/claim/demo"
-                      className="block text-cyan-300 underline hover:text-cyan-200 truncate"
+                <div className="flex shrink-0 items-center gap-3">
+                  {bounty.submission && (
+                    <span
+                      className={cx(
+                        "text-[13px]",
+                        SUBMISSION_STATUS[bounty.submission.status].className,
+                      )}
                     >
-                      https://app.pittari.dev/claim/demo
-                    </Link>
-                  </div>
+                      {SUBMISSION_STATUS[bounty.submission.status].label}
+                    </span>
+                  )}
+                  <span className="font-mono text-[13px] tabular-nums text-paper">
+                    {formatUsd(bounty.rewardUsd)}
+                  </span>
+                  <ChevronRight className="size-4 text-dim" aria-hidden />
                 </div>
-              </div>
-            </motion.div>
-          </div>
-
-          {/* Supported AI Tools Strip */}
-          <div className="mt-14 pt-8 border-t border-stone-200/80">
-            <p className="text-xs font-mono uppercase tracking-wider text-stone-500 mb-3">
-              Automatically discovers existing traces across your installed tools
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {SUPPORTED_TOOLS.map((tool) => (
-                <span
-                  key={tool}
-                  className="px-3 py-1 rounded-md bg-white border border-stone-200 text-xs font-medium text-stone-700"
-                >
-                  {tool}
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Value Pillars */}
-      <section id="how-it-works" className="max-w-6xl mx-auto px-4 sm:px-6 py-16">
-        <div className="max-w-2xl mb-10">
-          <h2 className="font-editorial text-3xl text-[#111318] mb-2">
-            Engineered for developer trust and frontier-grade RL signal.
-          </h2>
-          <p className="text-stone-600">
-            Every step is transparent, revocable, and designed so you never expose your identity or
-            spend hours formatting tasks.
-          </p>
-        </div>
-
-        <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-5">
-          {[
-            {
-              icon: Terminal,
-              title: "Two-Phase Consent",
-              desc: "Initial CLI uploads send only client-redacted traces and git metadata. You explicitly approve each repo before any source code is shared.",
-            },
-            {
-              icon: GitBranch,
-              title: "Commit-Level Verifiability",
-              desc: "Approved repos are packaged via native git bundles with start/end diffs and test runs—turning messy sessions into replayable RL tasks.",
-            },
-            {
-              icon: Wallet,
-              title: "80% Paid Within 7 Days",
-              desc: "Pittari's 20% fee covers task engineering, deep anonymization, blinded buyer negotiation, payment handling, and commercial legal cover.",
-            },
-            {
-              icon: ShieldCheck,
-              title: "Zero Unauthorized Sharing",
-              desc: "Buyers only ever see partial, anonymized samples after you opt in. Revoke repo access or delete all your data anytime with one click.",
-            },
-          ].map((card) => (
-            <div
-              key={card.title}
-              className="rounded-xl bg-white border border-stone-200 p-5 space-y-3 shadow-2xs"
-            >
-              <div className="w-9 h-9 rounded-lg bg-stone-100 text-[#111318] flex items-center justify-center">
-                <card.icon className="w-4.5 h-4.5" />
-              </div>
-              <h3 className="font-semibold text-sm text-[#111318]">{card.title}</h3>
-              <p className="text-xs text-stone-600 leading-relaxed">{card.desc}</p>
-            </div>
+              </Link>
+            </li>
           ))}
-        </div>
+        </ul>
+      )}
+    </section>
+  );
+}
 
-        {/* Privacy guarantee strip */}
-        <div className="mt-8 rounded-xl bg-emerald-950 text-emerald-50 p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <Lock className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-            <div>
-              <h3 className="font-semibold text-sm">Your data stays strictly under your control.</h3>
-              <p className="text-xs text-emerald-200/90 mt-1 max-w-2xl">
-                Nothing is ever shared with third parties without your explicit permission. You
-                inspect every extracted task and anonymized buyer sample first, and can request full
-                permanent deletion at any time.
-              </p>
+/**
+ * The main page. Signed out, it is the landing page. Signed in, it is your
+ * listings: one tab per listing type, with your tasks first.
+ */
+export function HomePage({ tab }: { tab: ListingType }) {
+  const { user, loading } = useAuth();
+  const [listings, setListings] = useState<Listing[] | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const update = useCallback(
+    (next: Listing) =>
+      setListings(
+        (current) => current?.map((l) => (l.id === next.id ? next : l)) ?? null,
+      ),
+    [],
+  );
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    api
+      .listMyListings()
+      .then((loaded) => active && setListings(loaded))
+      .catch((err) => active && setError(errorMessage(err)));
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  if (!user) {
+    if (loading) return <div className="min-h-dvh" />;
+    return tab === "tasks" ? (
+      <LandingPage />
+    ) : (
+      <Navigate to={START_PATH} state={SIGN_IN} replace />
+    );
+  }
+
+  const built = (listings ?? []).filter((l) => l.status === "ready");
+  const taskCount = built.reduce((sum, l) => sum + l.tasks.length, 0);
+  const counts: Partial<Record<ListingType, number>> = {
+    tasks: taskCount,
+    projects: myProjects(listings ?? []).length,
+  };
+
+  return (
+    <AppShell>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between sm:gap-8">
+        <h1 className="font-display text-[28px] font-semibold tracking-[-0.01em]">
+          Your listings
+        </h1>
+        <div className="flex items-center gap-6">
+          {taskCount > 0 && (
+            <div className="sm:text-right">
+              <div className="whitespace-nowrap font-display text-xl font-semibold tabular-nums">
+                {formatUsdRange(addRanges(built.map((l) => l.estimate)))}
+              </div>
+              <div className="text-[13px] text-mute">Estimated earnings</div>
             </div>
-          </div>
-          <div className="flex items-center gap-2 text-xs font-mono text-emerald-300 shrink-0">
-            <Trash2 className="w-4 h-4" />
-            <span>1-Click Hard Delete</span>
-          </div>
+          )}
+          {/* Until a first upload has its repos, the tab itself says what to do next. */}
+          {listings?.some((l) => l.status !== "pending_repos") && (
+            <Button onClick={() => setUploading(true)}>
+              Create more listings
+            </Button>
+          )}
         </div>
-      </section>
-    </Layout>
+      </div>
+      {uploading && (
+        <Dialog
+          title="Upload your AI coding sessions"
+          onClose={() => setUploading(false)}
+        >
+          <UploadPrompt />
+        </Dialog>
+      )}
+      <nav
+        aria-label="Listing types"
+        className="mt-8 flex gap-5 border-b border-line sm:gap-6"
+      >
+        {TABS.map((t) => (
+          <NavLink
+            key={t.id}
+            to={t.path}
+            end
+            className={({ isActive }) =>
+              cx(
+                "-mb-px border-b-2 pb-3 text-sm transition-colors",
+                isActive
+                  ? "border-paper text-paper"
+                  : "border-transparent text-mute hover:text-paper",
+              )
+            }
+          >
+            {t.label}
+            {!!counts[t.id] && (
+              <span className="ml-1.5 text-dim">{counts[t.id]}</span>
+            )}
+          </NavLink>
+        ))}
+      </nav>
+      <div className="mt-6">
+        {tab === "bounties" ? (
+          <Bounties />
+        ) : error ? (
+          <ErrorText>{error}</ErrorText>
+        ) : !listings ? (
+          <Loading />
+        ) : tab === "projects" ? (
+          <Projects listings={listings} onChange={update} />
+        ) : (
+          <Tasks listings={listings} onChange={update} />
+        )}
+      </div>
+    </AppShell>
   );
 }

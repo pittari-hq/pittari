@@ -1,0 +1,17 @@
+{
+  "id": "prt_0002f",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "messageID": "msg_0002",
+  "type": "tool",
+  "callID": "toolu_bash_2",
+  "tool": "bash",
+  "state": {
+    "status": "running",
+    "input": {
+      "command": "sleep 100"
+    },
+    "time": {
+      "start": 1762076103950
+    }
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "sessionId": "0f0e0d0c-aaaa-4bbb-8ccc-ddddeeeeffff",
+  "projectHash": "4ce3addaea55e4719e0d5e1005b6db30e88803b223e5c490a0d4ddb6e7b3ceb8",
+  "startTime": "2025-09-01T10:00:00.000Z",
+  "lastUpdated": "2025-09-01T10:02:00.000Z",
+  "messages": [
+    {
+      "id": "l-u1",
+      "timestamp": "2025-09-01T10:00:05.000Z",
+      "type": "user",
+      "content": "List the source files"
+    },
+    {
+      "id": "l-g1",
+      "timestamp": "2025-09-01T10:00:09.000Z",
+      "type": "gemini",
+      "content": "Here they are.",
+      "thoughts": [
+        {
+          "subject": "",
+          "description": "Listing the directory.",
+          "timestamp": "2025-09-01T10:00:07.000Z"
+        }
+      ],
+      "tokens": {
+        "input": 500,
+        "output": 20,
+        "cached": 0,
+        "thoughts": 5,
+        "tool": 0,
+        "total": 525
+      },
+      "model": "gemini-2.5-pro",
+      "toolCalls": [
+        {
+          "id": "list-1",
+          "name": "list_directory",
+          "args": {
+            "path": "/work/demo/widget-service/src"
+          },
+          "result": [
+            {
+              "functionResponse": {
+                "id": "list-1",
+                "name": "list_directory",
+                "response": {
+                  "output": "app.py\nclient.py"
+                }
+              }
+            }
+          ],
+          "status": "success",
+          "timestamp": "2025-09-01T10:00:08.000Z",
+          "displayName": "ReadFolder",
+          "description": "",
+          "resultDisplay": "Listed 2 item(s).",
+          "renderOutputAsMarkdown": true
+        }
+      ]
+    }
+  ]
+}

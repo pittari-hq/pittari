@@ -1,11 +1,15 @@
-# Pittari CLI
+# Surrender AI CLI
 
-Open-source CLI to automatically discover and collect AI coding-agent traces across Claude Code, Codex CLI, Cursor, Antigravity, Gemini CLI, OpenCode, Grok CLI, Windsurf, Aider, and chat exports, scrub secrets client-side, and package Apache Parquet + native Git bundles for RL post-training datasets.
+Finds the AI coding sessions on your computer (Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode, Grok, Aider, Windsurf and chat exports) and uploads them to Surrender AI.
 
 ```bash
-pip install pittari
-pittari scan
-pittari upload
+pipx install .
 ```
 
-See the root [README.md](../README.md) for full documentation.
+```bash
+surrender
+```
+
+It lists the projects your sessions ran in, lets you untick any, and uploads the rest when you press Enter and confirm. Secrets in known formats are removed first. `surrender scan` shows the same list and uploads nothing.
+
+See the root [README](../README.md) for what is uploaded, the flags for scripts and agents, and which tools are supported.

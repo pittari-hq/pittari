@@ -1,0 +1,154 @@
+import { lazy, Suspense, type CSSProperties } from "react";
+import { Link } from "react-router-dom";
+import { ArrowRight } from "lucide-react";
+import { cx, Logo } from "../components/ui";
+import { PRIVACY_PATH, START_PATH } from "../lib/routes";
+
+const Backdrop = lazy(() => import("../landing/Backdrop"));
+
+const HEADLINE = ["AI will replace you.", "Get paid before it does."];
+
+/** Each paragraph: plain text, the highlighted part, then anything after it. */
+const MANIFESTO: Array<[string, string, string]> = [
+  [
+    "Every time you nudge your agent, correct its work or tell it to fix something, you show what a good answer looks like.",
+    "AI labs want that signal.",
+    "",
+  ],
+  [
+    "Surrender AI turns the coding sessions you already have into",
+    "RL tasks you can sell to the labs",
+    ".",
+  ],
+];
+
+const METRICS = [
+  { value: "156M", label: "tokens uploaded" },
+  { value: "$12,199", label: "paid out" },
+];
+
+/**
+ * Every size on the page follows from these, so it keeps its proportions from a phone to an
+ * ultrawide monitor. Heights are in svh, which stays put when a phone's address bar hides.
+ */
+const SIZES = {
+  // One left edge for the logo, the words and the footer. On an ultrawide it moves in toward the picture.
+  "--gutter": "max(20px, 6vw, (100vw - 178svh) / 2)",
+  // Its longest line is 13.6em wide, so on a phone it fills the width without wrapping.
+  // 52px at most on a laptop or ordinary monitor, and a little more on a very large one.
+  "--headline":
+    "min((100vw - 2 * var(--gutter)) / 13.6, 7svh, max(28px, min(4.1vw, 52px), min(4.1vw, 4.2svh, 80px)))",
+  "--text": "max(13.5px, min(1.1svh, 20px))",
+} as CSSProperties;
+
+const LINK =
+  "text-paper underline decoration-dim underline-offset-4 transition-colors hover:decoration-paper";
+/** Makes a text link tall enough to tap without moving anything around it. */
+const TAP = "-my-2 inline-block py-2";
+
+/** What someone sees at the main address before they sign in. */
+export function LandingPage() {
+  const hasWebGL = typeof WebGLRenderingContext !== "undefined";
+
+  return (
+    <div
+      style={SIZES}
+      className="relative flex min-h-dvh flex-col overflow-clip px-(--gutter) font-mono text-(length:--text)"
+    >
+      {hasWebGL && (
+        <Suspense fallback={null}>
+          <Backdrop />
+        </Suspense>
+      )}
+      {/* Darkens the sky behind the headline and lets the picture through lower down. */}
+      <div
+        aria-hidden
+        className="pointer-events-none fixed inset-0 bg-[linear-gradient(180deg,rgba(15,16,18,0.85),rgba(15,16,18,0.6)_38%,rgba(15,16,18,0)_66%)]"
+      />
+
+      <header className="relative flex items-center gap-[0.65em] pt-[clamp(14px,3.4svh,56px)] [&_svg]:size-[1.63em]">
+        <Logo size={22} />
+        <span className="text-[1.04em] tracking-tight text-paper">
+          surrender
+        </span>
+      </header>
+
+      {/* The words sit at the top and the picture owns the rest. It all fits one screen. */}
+      <main className="relative z-[1] flex-1 pb-[2svh] pt-[clamp(14px,6.5svh,120px)] [text-shadow:0_0_14px_rgba(15,16,18,0.95),0_0_3px_rgba(15,16,18,0.8)]">
+        <h1 className="relative z-[1] text-(length:--headline) font-medium leading-[1.1] tracking-[-0.04em] text-paper">
+          {HEADLINE[0]}
+          <br />
+          <span className="text-fit">{HEADLINE[1]}</span>
+        </h1>
+
+        <section className="relative mt-[clamp(10px,4.5svh,72px)] w-fit">
+          {/* A soft dark patch behind the words, so the dots never sit under them. */}
+          <div
+            aria-hidden
+            className="absolute -inset-x-[3em] -bottom-[2.5em] -top-[2em] rounded-[3em] bg-ink blur-2xl"
+          />
+
+          {/* Wider on a phone held sideways, which has little height to spare. */}
+          <div className="relative max-w-[50ch] space-y-[0.9em] leading-[1.6] text-paper/70 [@media(max-height:500px)]:max-w-[80ch]">
+            {MANIFESTO.map(([plain, strong, tail]) => (
+              <p key={plain} className="text-pretty">
+                {plain} <span className="text-paper">{strong}</span>
+                {tail}
+              </p>
+            ))}
+          </div>
+
+          <div className="relative mt-[clamp(14px,3.8svh,64px)] flex flex-wrap items-center gap-x-[1.6em] gap-y-[1.1em]">
+            <Link
+              to={START_PATH}
+              className="inline-flex h-[max(44px,2.8em)] items-center text-[1.04em] gap-[0.55em] rounded-[0.6em] bg-paper px-[1.4em] font-medium text-ink transition-colors [text-shadow:none] hover:bg-white"
+            >
+              Get started
+              <ArrowRight className="size-[1.1em]" aria-hidden />
+            </Link>
+            {/* Small enough that both stay on one line on the narrowest phone. */}
+            <ul className="flex divide-x divide-dim whitespace-nowrap text-[min(0.96em,3.7vw)] leading-[1.4] text-paper/70">
+              {METRICS.map(({ value, label }) => (
+                <li key={label} className="px-[0.9em] first:pl-0 last:pr-0">
+                  <span className="text-paper">{value}</span> {label}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+      </main>
+
+      <footer className="relative pb-[clamp(12px,3.2svh,48px)] pt-[1svh] text-[0.89em] text-paper/70">
+        <div className="relative flex flex-wrap items-center justify-between gap-x-[2em] gap-y-1.5">
+          <p className="relative">
+            <span
+              aria-hidden
+              className="absolute -inset-x-8 -inset-y-4 rounded-full bg-ink blur-xl"
+            />
+            <span className="relative z-[1]">
+              Created by{" "}
+              <a
+                href="https://x.com/thejasonfan"
+                target="_blank"
+                rel="noreferrer"
+                className={cx(LINK, TAP)}
+              >
+                Jason Fan
+              </a>
+              , in San Francisco
+            </span>
+          </p>
+          <p className="relative">
+            <span
+              aria-hidden
+              className="absolute -inset-x-8 -inset-y-4 rounded-full bg-ink blur-xl"
+            />
+            <Link to={PRIVACY_PATH} className={cx("relative z-[1]", LINK, TAP)}>
+              Privacy policy
+            </Link>
+          </p>
+        </div>
+      </footer>
+    </div>
+  );
+}

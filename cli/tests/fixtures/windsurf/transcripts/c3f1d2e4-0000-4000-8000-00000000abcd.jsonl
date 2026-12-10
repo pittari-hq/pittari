@@ -1,0 +1,7 @@
+{"status":"done","type":"user_input","user_input":{"rules_applied":{"always_on":["style.md"]},"user_response":"create a hello world file"}}
+{"planner_response":{"response":"I'll create a hello world file for you."},"status":"done","type":"planner_response"}
+{"code_action":{"new_content":"print('hello world')\n","path":"/work/demo-app/hello.py"},"status":"done","type":"code_action"}
+{"status":"done","type":"undocumented_step","undocumented_step":{"detail":"opaque"}}
+{"planner_response":{"response":"I created the file for you."},"status":"done","type":"planner_response"}
+{"status":"done","type":"user_input","user_input":{"user_response":"now add a test"}}
+{"planner_response":{"response":"Added tests/test_hello.py."},"status":"done","type":"planner_response"}

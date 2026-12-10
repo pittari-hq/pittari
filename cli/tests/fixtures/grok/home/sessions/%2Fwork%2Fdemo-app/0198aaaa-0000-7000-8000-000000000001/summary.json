@@ -1,0 +1,22 @@
+{
+  "info": {
+    "id": "0198aaaa-0000-7000-8000-000000000001",
+    "cwd": "/work/demo-app"
+  },
+  "session_summary": "Fix the failing parser test.",
+  "created_at": "2026-09-21T14:13:20Z",
+  "updated_at": "2026-09-21T14:13:52Z",
+  "num_messages": 32,
+  "num_chat_messages": 14,
+  "current_model_id": "grok-fixture-max",
+  "chat_format_version": 1,
+  "git_root_dir": "/work/demo-app",
+  "git_remotes": [
+    "https://example.com/acme/demo-app.git"
+  ],
+  "head_commit": "0123456789abcdef0123456789abcdef01234567",
+  "head_branch": "fix/parser-newline",
+  "generated_title": "Fix parser newline test",
+  "title_is_manual": false,
+  "reasoning_effort": "high"
+}

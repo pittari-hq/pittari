@@ -1,4 +1,4 @@
-"""Fixture tests for all Pittari AI tool adapters."""
+"""Fixture tests for all Surrender AI AI tool adapters."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from pittari import adapters, schema
+from surrender import adapters, schema
 
 
 def _encode_varint(n: int) -> bytes:
@@ -200,37 +200,7 @@ def test_antigravity_protobuf_and_jsonl(tmp_path: Path, monkeypatch):
     assert len(parsed_all) == 2
 
 
-def test_grok_windsurf_aider_exports_generic(tmp_path: Path, monkeypatch):
-    # Grok
-    gdir = tmp_path / "grok" / "sessions"
-    gdir.mkdir(parents=True)
-    (gdir / "g1.json").write_text(
-        json.dumps({"id": "g1", "messages": [{"role": "user", "content": "Debug segfault"}, {"role": "assistant", "content": "Fixed null deref"}]}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("GROK_HOME", str(tmp_path / "grok"))
-    assert len(adapters.get("grok").parse(list(adapters.get("grok").discover())[0].path)) == 1
-
-    # Windsurf
-    wdir = tmp_path / "windsurf" / "cascade"
-    wdir.mkdir(parents=True)
-    (wdir / "w1.json").write_text(
-        json.dumps({"id": "w1", "steps": [{"role": "user", "text": "Add caching"}, {"role": "assistant", "text": "Added LRU cache"}]}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("WINDSURF_HOME", str(tmp_path / "windsurf"))
-    assert len(adapters.get("windsurf").parse(list(adapters.get("windsurf").discover())[0].path)) == 1
-
-    # Aider
-    adir = tmp_path / "repo"
-    adir.mkdir()
-    (adir / ".aider.chat.history.md").write_text(
-        "# aider chat started at 2026-10-01 12:00:00\n\n#### Fix linting error\n\nFixed unused import.\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("AIDER_SEARCH_DIRS", str(adir))
-    assert len(adapters.get("aider").parse(list(adapters.get("aider").discover())[0].path)) == 1
-
+def test_chat_exports_and_generic(tmp_path: Path, monkeypatch):
     # ChatGPT Export
     cgpt = tmp_path / "chatgpt.json"
     cgpt.write_text(

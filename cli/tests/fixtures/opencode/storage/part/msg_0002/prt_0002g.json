@@ -1,0 +1,17 @@
+{
+  "id": "prt_0002g",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "messageID": "msg_0002",
+  "type": "step-finish",
+  "reason": "tool-calls",
+  "cost": 0.01,
+  "tokens": {
+    "input": 1200,
+    "output": 80,
+    "reasoning": 40,
+    "cache": {
+      "read": 300,
+      "write": 50
+    }
+  }
+}

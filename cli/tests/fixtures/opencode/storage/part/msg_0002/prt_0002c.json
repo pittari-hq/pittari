@@ -1,0 +1,11 @@
+{
+  "id": "prt_0002c",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "messageID": "msg_0002",
+  "type": "text",
+  "text": "I will look at the client first.",
+  "time": {
+    "start": 1762076102400,
+    "end": 1762076102500
+  }
+}

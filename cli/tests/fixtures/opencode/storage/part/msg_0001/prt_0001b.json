@@ -1,0 +1,8 @@
+{
+  "id": "prt_0001b",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "messageID": "msg_0001",
+  "type": "text",
+  "text": "Called the Read tool with the following input: {\"filePath\":\"src/client.py\"}",
+  "synthetic": true
+}

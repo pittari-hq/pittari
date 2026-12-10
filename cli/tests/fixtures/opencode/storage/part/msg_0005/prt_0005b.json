@@ -1,0 +1,11 @@
+{
+  "id": "prt_0005b",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "messageID": "msg_0005",
+  "type": "text",
+  "text": "Done. The client now retries with backoff.",
+  "time": {
+    "start": 1762076132000,
+    "end": 1762076133000
+  }
+}

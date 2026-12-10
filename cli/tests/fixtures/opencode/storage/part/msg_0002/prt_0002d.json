@@ -1,0 +1,23 @@
+{
+  "id": "prt_0002d",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "messageID": "msg_0002",
+  "type": "tool",
+  "callID": "toolu_read_1",
+  "tool": "read",
+  "state": {
+    "status": "completed",
+    "input": {
+      "filePath": "src/client.py"
+    },
+    "output": "def fetch():\n    return 1\n",
+    "title": "src/client.py",
+    "metadata": {
+      "preview": "def fetch()"
+    },
+    "time": {
+      "start": 1762076102600,
+      "end": 1762076102700
+    }
+  }
+}

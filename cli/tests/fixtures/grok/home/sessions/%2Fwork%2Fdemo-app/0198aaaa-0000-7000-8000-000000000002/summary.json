@@ -1,0 +1,15 @@
+{
+  "info": {
+    "id": "0198aaaa-0000-7000-8000-000000000002"
+  },
+  "session_summary": "",
+  "created_at": "2026-09-21T14:13:20Z",
+  "updated_at": "2026-09-21T14:13:23Z",
+  "num_messages": 3,
+  "current_model_id": "grok-fixture-fast",
+  "chat_format_version": 1,
+  "parent_session_id": "0198aaaa-0000-7000-8000-000000000001",
+  "session_kind": "subagent",
+  "git_remotes": [],
+  "title_is_manual": false
+}

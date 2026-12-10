@@ -1,0 +1,22 @@
+
+# 2026-11-01 08:00:00.000001
++Add a retry to the widget client.
++
++Keep the public API the same.
+
+# 2026-11-02 09:15:20.123456
++/add src/client.py
+
+# 2026-11-02 09:16:00.500000
++Add a retry to the widget client.
++
++Keep the public API the same.
+
+# 2026-11-02 09:20:30.250000
++No, don't sleep. Use the existing backoff helper.
+
+# 2026-11-03 14:01:00.000000
++/ask how does backoff work?
+
+# 2026-11-03 14:05:00.000000
++Rename the helper to retry_with_backoff

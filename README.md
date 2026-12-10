@@ -1,94 +1,144 @@
-# Pittari
+# Surrender AI
 
-**Turn your real-world AI coding traces and git history into high-value RL post-training tasks—and keep 80% of every sale.**
+Surrender AI turns your AI coding sessions and the GitHub repos you choose into redacted tasks that AI labs license to train and test their models. You keep 80% of what buyers pay for your tasks.
 
-Pittari (*Japanese: "exact fit"*) is an open-source CLI and web platform that automatically collects your existing coding-agent traces across installed AI tools, strips secrets and PII client-side, packages trace + git provenance into Apache Parquet and native Git bundles, and lets you monetize them as benchmark-grade reinforcement learning tasks for frontier AI labs.
+This repo holds the open-source CLI that finds and uploads your sessions, and the web app where you choose repos and see your listing.
 
----
+## Status
 
-## Supported AI Tools
+The CLI, the web app and the GitHub App client are here. The rest of the backend is not built yet: the upload API, redaction and task building exist only as a contract in [docs/AWS_INTEGRATION.md](docs/AWS_INTEGRATION.md). In development the web app runs on a mock that keeps demo data in your browser.
 
-Pittari automatically discovers and normalizes local session history across:
+## Use it
 
-| Tool | Local Source | Support |
-| :--- | :--- | :--- |
-| **Claude Code** | `~/.claude/projects/*/*.jsonl` (+ subagents) | Full |
-| **OpenAI Codex CLI** | `~/.codex/sessions/**/rollout-*.jsonl` | Full |
-| **Cursor** | `Cursor/User/globalStorage/state.vscdb` (`cursorDiskKV`) | Full |
-| **Antigravity** | `~/.gemini/antigravity*/conversations/*.db` + JSONL transcripts | Full |
-| **Gemini CLI** | `~/.gemini/tmp/*/chats/session-*.json` | Full |
-| **OpenCode** | `~/.local/share/opencode/` (SQLite & JSON storage) | Full |
-| **Grok CLI** | `~/.grok/` / XDG session logs | Full |
-| **Windsurf** | Codeium / Windsurf local cascade history | Full |
-| **Aider** | `.aider.chat.history.md` across discovered repos | Full |
-| **ChatGPT Export** | `conversations.json` (`pittari import --agent chatgpt`) | Import |
-| **Claude Export** | `conversations.json` (`pittari import --agent claude-export`) | Import |
-| **Generic JSONL** | Any custom agent (`pittari import --agent generic`) | Import |
-
----
-
-## Quick Start
-
-### Install the CLI
+From the repo root:
 
 ```bash
-# With pipx (recommended)
 pipx install ./cli
-
-# Or build from source
-git clone https://github.com/your-org/pittari.git
-cd pittari
-make setup-cli
-./cli/.venv/bin/pittari --help
 ```
-
-### Scan, Inspect & Upload
 
 ```bash
-# 1. Discover installed AI tools and preview local RL signal & rough valuation
-pittari scan
-
-# 2. Inspect redacted sessions and linked git repositories locally before uploading
-pittari inspect --limit 10
-
-# 3. Package & upload redacted traces (returns a Claim Link to view your listing)
-pittari upload
-
-# 4. Run against local frontend preview (zero backend required!)
-pittari upload --local-preview
-
-# 5. After approving specific repos in the web app, push full commit history via git bundle
-pittari push-repos --listing <listing-id>
+surrender
 ```
 
-### Run the Web Frontend Locally
+`surrender` finds the AI coding tools on this machine and lists the projects their sessions ran in. Every project starts ticked. Untick any you want to leave out, then press Enter to upload the rest and again to confirm. Your sessions stay on your machine until you do. After the upload it prints a link to continue setup in your browser.
+
+Until the hosted service is live, run `surrender upload --local-preview` instead: it uploads nothing and opens the listing in the web app on your machine (see Develop).
+
+| Command | What it does |
+| :--- | :--- |
+| `surrender` | Choose projects, upload their sessions and get a link to continue in your browser |
+| `surrender scan` | List the tools and projects found and count the secrets. Uploads nothing |
+| `surrender upload` | The same as `surrender` in a terminal. With `--yes`, uploads from a script or agent |
+| `surrender inspect` | List the largest sessions found |
+| `surrender link` | Show the link from your last upload |
+| `surrender package` | Save the bundle to disk instead of uploading it |
+| `surrender doctor` | Show which AI tools were found |
+| `surrender config` | Show or change settings |
+
+The CLI groups sessions by repo, or by folder for sessions outside a repo. Each group is a **project**. Choosing one includes all its sessions.
+
+Useful flags: `--tool cursor` reads one tool only. `--import-file conversations.json` adds a ChatGPT export (`--import-format claude-export` or `generic` for other files). `--local-preview` uploads nothing and makes a link for a web app running on your machine.
+
+Run `surrender upload` again to resume a failed or interrupted upload. `surrender upload --fresh` starts over.
+
+### From a script or an AI agent
+
+Without a terminal, `surrender` runs `scan` and uploads nothing.
 
 ```bash
-cd web
-npm install
-npm run dev
-# Open http://localhost:5173
+surrender scan
 ```
 
-By default, the frontend runs in **Mock / Local Preview Mode** (`VITE_API_MODE=mock`) so you can test the entire flow end-to-end without AWS credentials. Set `VITE_API_MODE=aws` and `VITE_API_BASE_URL=https://api.pittari.dev` to connect to your AWS backend (see [docs/AWS_INTEGRATION.md](docs/AWS_INTEGRATION.md)).
+```bash
+surrender upload --yes --exclude NAME
+```
 
----
+Add `--json` to either for output a script can read. `scan --json` lists each project with its `id`, `name`, folder and repo. `--exclude` leaves a project out and `--only` keeps just the ones you name; repeat either flag. Both take a project's name, its repo (`owner/name`), its folder or its id. An upload without a terminal needs `--yes`. After an upload, `--json` prints the link to open next in `claimUrl`.
 
-## How Pittari Protects Developers
+## What gets uploaded
 
-- **Two-phase consent:** Initial CLI uploads send only client-redacted traces and lightweight git metadata—never full source code. You explicitly review and approve individual repositories in the web app (with automatic warnings on likely work/organization repos).
-- **Zero unauthorized sharing:** Listings are private by default. Prospective buyers only ever see **partial, heavily anonymized samples** after you explicitly enable sharing.
-- **Anonymous brokerage & legal shielding:** Buyers never see your name, email, GitHub handle, or original repo names. Pittari acts as the merchant of record and licensing intermediary.
-- **80% to you within 7 days:** When your tasks sell, you receive 80% of sale proceeds within 7 days. Pittari's 20% fee covers task engineering, anonymization, buyer outreach & negotiation, payment processing, and legal/commercial shielding.
-- **Delete anytime:** Permanently delete your traces, repo bundles, and tasks at any time with one click.
+- **Session text.** Prompts, replies, the commands the AI ran and their output, including any file contents in them. The CLI removes the secrets it recognises first.
+- **Where each session ran.** The session's folder path and the repo's remote URL. The CLI does not read repo files or git history.
 
----
+Before a session goes into the bundle, the CLI replaces these with `[REDACTED_SECRET]`:
 
-## Documentation
+- API keys and tokens in known formats: OpenAI, Anthropic, GitHub, GitLab, AWS, Google, Slack, Stripe, Hugging Face, npm, PyPI, SendGrid and others
+- Private key blocks and JSON web tokens
+- Passwords inside URLs, such as `postgres://user:password@host`
+- Passwords, and generated values given to names like `API_KEY` or `access_token`, in env files, config, code and command flags
 
-- [Bundle & Data Packaging Specification](docs/BUNDLE_SPEC.md)
-- [AWS Backend Integration & API Contract](docs/AWS_INTEGRATION.md)
+Secrets the CLI misses stay in the upload, and so do names, email addresses and file paths. Surrender AI redacts again on its servers before a buyer sees anything.
+
+Uploaded sessions can contain code. After uploading, install the read-only Surrender AI GitHub App and choose "Only select repositories" on GitHub. For repos you pick, Surrender AI copies code and full commit history across all branches, tags and pull requests, including code later deleted and commit authors' names and emails. It reads pull requests, reviews, issues and comments on lines, in conversations and on commits, along with their authors' GitHub usernames. It skips GitHub Discussions and wikis. You can change your picks or remove the app on GitHub at any time. Projects without a GitHub repo share only their sessions.
+
+The bundle format is in [docs/BUNDLE_SPEC.md](docs/BUNDLE_SPEC.md).
+
+## Supported tools
+
+| Tool | Where it reads | Status |
+| :--- | :--- | :--- |
+| Claude Code | `~/.claude/projects` | Tested on real sessions |
+| OpenAI Codex CLI | `~/.codex/sessions` | Tested on real sessions |
+| Cursor | Cursor's `state.vscdb` | Tested on real sessions |
+| Antigravity | `~/.gemini/antigravity*` | Tested on real sessions |
+| Gemini CLI | `~/.gemini/tmp` (or `GEMINI_CLI_HOME`) | Written from the tool's source. Not yet run on real sessions. |
+| OpenCode | `~/.local/share/opencode` (or `OPENCODE_DB`) | Written from the tool's source. Not yet run on real sessions. |
+| Grok (Grok Build and grok-cli) | `~/.grok` (or `GROK_HOME`) | Written from the tools' source. Not yet run on real sessions. |
+| Aider | `.aider.chat.history.md` at the top of repos under your home folder | Written from the tool's source. Not yet run on real sessions. |
+| Windsurf | `~/.windsurf/transcripts` | Only conversations saved by a transcript hook. See below. |
+| ChatGPT export | `--import-file conversations.json` | Import |
+| Claude.ai export | `--import-file conversations.json --import-format claude-export` | Import |
+| Generic JSONL | `--import-file sessions.jsonl --import-format generic` | Import |
+
+**Aider.** The search stops 6 folders deep and after 8 seconds. Set `AIDER_SEARCH_DIRS` to the folders that hold your repos if some are missed.
+
+**Windsurf.** Cascade's own history is not a readable format. Windsurf writes a readable transcript only when a `post_cascade_response_with_transcript` hook is set in `~/.codeium/windsurf/hooks.json`, and only for conversations after that. This example has not been tested on a real install:
+
+```json
+{ "hooks": { "post_cascade_response_with_transcript": [{ "command": "true" }] } }
+```
+
+## How selling works
+
+- You get 80% of what a buyer pays for your tasks, within 7 days of the sale. Surrender AI keeps 20%.
+- Every task starts unlisted. Turn on its "Listed" switch to let Surrender AI show buyers a redacted sample and license the redacted task. Turn it off to stop new previews and licenses.
+- Buyers sign with Surrender AI. Surrender AI never puts you in contact with buyers or gives them your name, email or GitHub username.
+- You can delete any project and its tasks, or your whole account, at any time. Buyers keep licenses they already hold.
+
+## Develop
+
+```bash
+make setup
+```
+
+```bash
+make test
+```
+
+```bash
+make dev-web
+```
+
+The web app opens at http://localhost:5173 on the mock backend. To walk the whole flow with your own sessions and no server, run `surrender upload --local-preview` and open the link it prints. While the web app is running, the CLI hands it the upload's summary (counts and repo names, no session text) and the link is short. Otherwise the link carries the summary itself.
+
+Production builds use `VITE_API_MODE=aws` and `VITE_API_BASE_URL`, and never fall back to the mock.
+
+### Choose repos on GitHub
+
+By default a demo page stands in for GitHub. To use github.com, register a GitHub App once. The command opens GitHub with the settings filled in, and you click **Create GitHub App**:
+
+```bash
+make github-app
+```
+
+The GitHub App requests read-only access to contents (which includes commit history), issues, pull requests and metadata, for only the repos you pick. Setup saves its keys in `server/.env`, which Git ignores. Then:
+
+```bash
+make dev-github
+```
+
+"Choose repos on GitHub" now opens github.com. The default listing shows demo data, so to see your own repos open the link from `surrender upload --local-preview`. A listed repo connects when its Git remote points to a repo you pick on GitHub. The server in [`server/`](server) needs Node 22.18 or later.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

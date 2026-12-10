@@ -1,0 +1,407 @@
+"""Upload a bundle to Surrender AI in parts, with retries and resume.
+
+The bundle is sent as numbered parts (S3 multipart behind presigned URLs). Each
+finished part is recorded on disk, so an interrupted upload picks up from the
+last finished part instead of starting again.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import random
+import secrets
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from . import __version__, config
+from .config import Config
+from .packager import BundleArtifact, sha256_file
+
+DEFAULT_PART_SIZE = 8 * 1024 * 1024
+MAX_ATTEMPTS = 6
+_URL_BATCH = 10
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_RETRY_STATUSES = {408, 425, 429, 500, 502, 503, 504}
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+class NetworkError(Exception):
+    pass
+
+
+def require_safe_url(url: str, what: str) -> None:
+    """Sessions are private: refuse to send them anywhere but https (or this machine)."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme == "https":
+        return
+    if parts.scheme == "http" and (parts.hostname or "") in _LOCAL_HOSTS:
+        return
+    raise NetworkError(f"Refusing to use {what} {url!r}: it must be an https URL.")
+
+
+def _json_request(url: str, method: str, body: dict | None = None, token: str | None = None, timeout: float = 30) -> dict:
+    headers = {"accept": "application/json", "user-agent": f"surrender-cli/{__version__}"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["content-type"] = "application/json"
+    if token:
+        headers["authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        try:
+            d = json.loads(e.read() or b"{}")
+            msg = d.get("error") or d.get("message") or f"HTTP {e.code}"
+        except ValueError:
+            msg = f"HTTP {e.code}"
+        raise ApiError(e.code, msg) from None
+    except ValueError:
+        raise NetworkError(f"{url} did not return JSON") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise NetworkError(f"Could not reach {url}: {getattr(e, 'reason', e)}") from None
+
+
+def _put_part(url: str, data: bytes, timeout: float = 120) -> str:
+    """PUT one part to object storage and return its ETag."""
+    req = urllib.request.Request(url, data=data, method="PUT", headers={"content-length": str(len(data))})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            etag = r.headers.get("ETag")
+            if not etag:
+                raise NetworkError("Object storage did not return an ETag for the part")
+            return etag
+    except urllib.error.HTTPError as e:
+        raise ApiError(e.code, f"Object storage rejected the part (HTTP {e.code})") from None
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise NetworkError(f"Upload failed: {getattr(e, 'reason', e)}") from None
+
+
+def _retry(fn: Callable[[], object], *, sleep: Callable[[float], None], attempts: int = MAX_ATTEMPTS):
+    """Run `fn`, retrying network failures and retryable HTTP statuses with backoff."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn()
+        except ApiError as e:
+            if e.status not in _RETRY_STATUSES or attempt == attempts:
+                raise
+        except NetworkError:
+            if attempt == attempts:
+                raise
+        sleep(min(30.0, 2.0 ** (attempt - 1)) * (0.5 + random.random() / 2))
+
+
+# --- resume state -------------------------------------------------------------
+
+
+@dataclass
+class UploadState:
+    api_url: str
+    bundle_path: str
+    bundle_sha256: str
+    size_bytes: int
+    upload_id: str
+    upload_token: str
+    part_size: int
+    listing_id: str
+    claim_token: str
+    claim_url: str
+    manifest: dict = field(default_factory=dict)
+    created_at: float = field(default_factory=time.time)
+    parts: dict[str, str] = field(default_factory=dict)  # part number -> ETag
+
+    @property
+    def part_count(self) -> int:
+        return max(1, -(-self.size_bytes // self.part_size))
+
+    @property
+    def done_bytes(self) -> int:
+        return sum(self.part_length(int(n)) for n in self.parts)
+
+    def part_length(self, number: int) -> int:
+        start = (number - 1) * self.part_size
+        return max(0, min(self.part_size, self.size_bytes - start))
+
+
+def _uploads_dir() -> Path:
+    return config.state_dir() / "uploads"
+
+
+def _state_path(sha256: str) -> Path:
+    return _uploads_dir() / f"{sha256[:32]}.json"
+
+
+def _write_private(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(payload, f)
+    os.replace(tmp, path)
+
+
+def save_state(state: UploadState) -> None:
+    _write_private(_state_path(state.bundle_sha256), asdict(state))
+
+
+def clear_state(state: UploadState) -> None:
+    _state_path(state.bundle_sha256).unlink(missing_ok=True)
+
+
+def _load_state(path: Path) -> UploadState | None:
+    try:
+        return UploadState(**json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def find_resumable(cfg: Config) -> UploadState | None:
+    """An unfinished upload to this API whose bundle is still on disk, newest first."""
+    d = _uploads_dir()
+    if not d.is_dir():
+        return None
+    states = [s for p in d.glob("*.json") if (s := _load_state(p))]
+    for state in sorted(states, key=lambda s: s.created_at, reverse=True):
+        bundle = Path(state.bundle_path)
+        try:
+            same_size = bundle.is_file() and bundle.stat().st_size == state.size_bytes
+        except OSError:
+            same_size = False
+        if state.api_url == cfg.effective_api_url and same_size:
+            return state
+    return None
+
+
+def artifact_for(state: UploadState) -> BundleArtifact | None:
+    """Rebuild the artifact for a saved upload, or None if the bundle on disk has changed."""
+    path = Path(state.bundle_path)
+    if not path.is_file() or sha256_file(path) != state.bundle_sha256:
+        return None
+    return BundleArtifact(path=path, sha256=state.bundle_sha256, size_bytes=state.size_bytes, manifest=state.manifest)
+
+
+def save_last_upload(result: dict) -> None:
+    """Keep the claim link so `surrender link` can show it again."""
+    _write_private(config.state_dir() / "last_upload.json", {**result, "savedAt": time.time()})
+
+
+def load_last_upload() -> dict | None:
+    try:
+        return json.loads((config.state_dir() / "last_upload.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+# --- upload -------------------------------------------------------------------
+
+
+def _start(cfg: Config, artifact: BundleArtifact, sleep: Callable[[float], None]) -> UploadState:
+    api = cfg.effective_api_url
+    init = _retry(
+        lambda: _json_request(
+            f"{api}/v1/uploads",
+            "POST",
+            {
+                "bundleSha256": artifact.sha256,
+                "sizeBytes": artifact.size_bytes,
+                "cliVersion": __version__,
+                "manifest": artifact.manifest,
+            },
+        ),
+        sleep=sleep,
+    )
+    try:
+        state = UploadState(
+            api_url=api,
+            bundle_path=str(artifact.path),
+            bundle_sha256=artifact.sha256,
+            size_bytes=artifact.size_bytes,
+            upload_id=init["uploadId"],
+            upload_token=init["uploadToken"],
+            part_size=int(init.get("partSizeBytes") or DEFAULT_PART_SIZE),
+            listing_id=init["listingId"],
+            claim_token=init["claimToken"],
+            claim_url=init["claimUrl"],
+            manifest=artifact.manifest,
+        )
+    except KeyError as e:
+        raise ApiError(502, f"The server's reply was missing {e}") from None
+    save_state(state)
+    return state
+
+
+def _reconcile(state: UploadState, sleep: Callable[[float], None]) -> bool:
+    """Ask the server which parts it holds. False means the upload is gone and must restart."""
+    url = f"{state.api_url}/v1/uploads/{urllib.parse.quote(state.upload_id, safe='')}"
+    try:
+        status = _retry(lambda: _json_request(url, "GET", token=state.upload_token), sleep=sleep)
+    except ApiError as e:
+        if e.status in (403, 404, 410):
+            return False
+        raise
+    if status.get("status") in ("aborted", "expired"):
+        return False
+    state.parts = {str(p["partNumber"]): p["etag"] for p in status.get("completedParts", [])}
+    save_state(state)
+    return True
+
+
+def upload_trace_bundle(
+    cfg: Config,
+    artifact: BundleArtifact,
+    *,
+    on_progress: Callable[[int, int], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict:
+    """Upload `artifact`, resuming a saved upload of the same bundle when there is one.
+
+    Returns ``{"uploadId", "listingId", "claimToken", "claimUrl"}``.
+    """
+    api = cfg.effective_api_url
+    require_safe_url(api, "API URL")
+
+    state = _load_state(_state_path(artifact.sha256))
+    if state and (state.api_url != api or state.size_bytes != artifact.size_bytes or not _reconcile(state, sleep)):
+        clear_state(state)
+        state = None
+    if state is None:
+        state = _start(cfg, artifact, sleep)
+
+    base = f"{api}/v1/uploads/{urllib.parse.quote(state.upload_id, safe='')}"
+    if on_progress:
+        on_progress(state.done_bytes, state.size_bytes)
+
+    missing = [n for n in range(1, state.part_count + 1) if str(n) not in state.parts]
+    urls: dict[int, str] = {}
+
+    def fetch_urls(numbers: list[int]) -> None:
+        reply = _retry(
+            lambda: _json_request(f"{base}/parts", "POST", {"partNumbers": numbers}, token=state.upload_token),
+            sleep=sleep,
+        )
+        for number, url in (reply.get("urls") or {}).items():
+            require_safe_url(url, "upload URL")
+            urls[int(number)] = url
+
+    with open(artifact.path, "rb") as f:
+        for i, number in enumerate(missing):
+            if number not in urls:
+                fetch_urls(missing[i : i + _URL_BATCH])
+            if number not in urls:
+                raise ApiError(502, f"The server gave no upload URL for part {number}")
+            f.seek((number - 1) * state.part_size)
+            data = f.read(state.part_length(number))
+
+            def put(number: int = number, data: bytes = data) -> str:
+                try:
+                    return _put_part(urls[number], data)
+                except ApiError as e:
+                    if e.status == 403:  # the presigned URL expired: get a new one and let the retry use it
+                        fetch_urls([number])
+                        raise NetworkError("Upload URL expired") from None
+                    raise
+
+            state.parts[str(number)] = _retry(put, sleep=sleep)
+            save_state(state)
+            if on_progress:
+                on_progress(state.done_bytes, state.size_bytes)
+
+    _retry(
+        lambda: _json_request(
+            f"{base}/complete",
+            "POST",
+            {
+                "bundleSha256": state.bundle_sha256,
+                "sizeBytes": state.size_bytes,
+                "parts": [{"partNumber": int(n), "etag": e} for n, e in sorted(state.parts.items(), key=lambda kv: int(kv[0]))],
+            },
+            token=state.upload_token,
+        ),
+        sleep=sleep,
+    )
+    result = {
+        "uploadId": state.upload_id,
+        "listingId": state.listing_id,
+        "claimToken": state.claim_token,
+        "claimUrl": state.claim_url,
+    }
+    clear_state(state)
+    save_last_upload(result)
+    return result
+
+
+PREVIEW_PATH = "/__surrender/preview"
+
+
+def _on_this_machine(url: str) -> bool:
+    host = urllib.parse.urlsplit(url).hostname or ""
+    return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
+
+
+def _hand_to_local_web_app(web_url: str, claim_token: str, summary: bytes) -> bool:
+    """Leave the summary with the web app's dev server on this machine, so the link can stay short.
+
+    Only ever a loopback address, never through a proxy, and never following a redirect:
+    `--local-preview` sends nothing off this machine. False when no dev server takes it.
+    """
+    if not _on_this_machine(web_url):
+        return False
+    req = urllib.request.Request(
+        f"{web_url}{PREVIEW_PATH}/{claim_token}",
+        data=summary,
+        method="PUT",
+        headers={"Content-Type": "application/json"},
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=2) as res:
+            return res.status == 204
+    except (OSError, ValueError):
+        return False
+
+
+def create_local_preview_claim(cfg: Config, artifact: BundleArtifact) -> dict:
+    """Build a claim link for a locally running web app, without contacting any server but that app.
+
+    The web app shows a matching listing in its demo mode from the manifest's counts (never
+    session text). When its dev server is running it takes them directly and the link is short.
+    Otherwise the link's hash fragment carries them, and a fragment never leaves the browser.
+    """
+    claim_token = f"clm_{secrets.token_urlsafe(9)}"
+    listing_id = f"lst_{secrets.token_hex(6)}"
+    m = artifact.manifest
+    compact = {
+        "listingId": listing_id,
+        "claimToken": claim_token,
+        "sessionCount": m.get("sessionCount", 0),
+        "tokenCount": m.get("tokenCount", 0),
+        "agents": m.get("agents", []),
+        "projects": m.get("projects", []),
+    }
+    summary = json.dumps(compact, separators=(",", ":")).encode("utf-8")
+    claim_url = f"{cfg.effective_web_url}/claim/{claim_token}"
+    if not _hand_to_local_web_app(cfg.effective_web_url, claim_token, summary):
+        # A link has to stay a length browsers accept, so it carries the largest projects only.
+        summary = json.dumps({**compact, "projects": compact["projects"][:15]}, separators=(",", ":")).encode("utf-8")
+        claim_url += "#bundle=" + base64.urlsafe_b64encode(summary).decode("ascii").rstrip("=")
+    return {
+        "uploadId": f"upl_local_{secrets.token_hex(4)}",
+        "listingId": listing_id,
+        "claimToken": claim_token,
+        "claimUrl": claim_url,
+    }

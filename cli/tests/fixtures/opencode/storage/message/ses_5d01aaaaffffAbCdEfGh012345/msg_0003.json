@@ -1,0 +1,34 @@
+{
+  "id": "msg_0003",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "role": "assistant",
+  "time": {
+    "created": 1762076109000,
+    "completed": 1762076113000
+  },
+  "parentID": "msg_0001",
+  "modelID": "claude-sonnet-4-5",
+  "providerID": "anthropic",
+  "mode": "build",
+  "agent": "build",
+  "path": {
+    "cwd": "/work/demo/widget-service/api",
+    "root": "/work/demo/widget-service"
+  },
+  "cost": 0.01,
+  "tokens": {
+    "input": 0,
+    "output": 0,
+    "reasoning": 0,
+    "cache": {
+      "read": 0,
+      "write": 0
+    }
+  },
+  "error": {
+    "name": "MessageAbortedError",
+    "data": {
+      "message": "The operation was aborted."
+    }
+  }
+}

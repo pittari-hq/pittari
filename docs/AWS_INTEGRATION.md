@@ -1,131 +1,224 @@
-# Pittari AWS Backend Integration & API Contract
+# API contract
 
-Both the Python CLI (`cli/src/pittari/client.py`) and the React frontend (`web/src/api/awsHttpBackend.ts`) are built against a single, clean AWS-native REST + S3-presigned-URL contract.
+There is no backend in this repo yet, apart from the GitHub App client in [`server/`](../server). This page is the contract the CLI ([`cli/src/surrender/client.py`](../cli/src/surrender/client.py)) and the web app ([`web/src/api/awsHttpBackend.ts`](../web/src/api/awsHttpBackend.ts)) are written against, so a backend can be built to it. The types are in [`web/src/api/types.ts`](../web/src/api/types.ts).
 
----
+Scope: the seller side, from upload to a ready listing. There is no buyer-facing API. Buyers never reach a seller, or a listing, through this API.
 
-## Recommended AWS Architecture
+## Rules the backend must keep
 
-| Layer | AWS Service | Responsibility |
-| :--- | :--- | :--- |
-| **Auth** | Amazon Cognito (User Pools + Hosted/Custom UI + GitHub OIDC) | Seller sign-up, login, JWT access tokens, email verification |
-| **API** | Amazon API Gateway (HTTP API) + AWS Lambda (or ECS Fargate) | Control plane: upload init/complete, claim, policies, repo grants, listings, deletion |
-| **Blob Storage** | Amazon S3 (KMS-encrypted, private buckets, lifecycle rules) | Phase-1 `.pittari.tar.zst` bundles, Phase-2 `.repo.tar.zst` git bundles, anonymized sample artifacts |
-| **Database** | Amazon Aurora PostgreSQL (or DynamoDB) | Users, signed policy versions, listings, repos, extracted tasks, buyer samples, inquiries |
-| **Processing Pipeline** | Amazon SQS + AWS Step Functions + ECS Fargate / Batch | Unpack bundles, run deep anonymizer, extract RL tasks, synthesize verifiers, compute valuation |
-| **Notifications** | Amazon SES | "Listing ready" emails, buyer offer notifications, deletion confirmation receipts |
-| **Payouts** | Stripe Connect (called from Lambda) | 80% seller payout within 7 days of completed sale |
-| **Frontend Hosting** | Amazon CloudFront + S3 (or Amplify) | Serves `web/dist` with SPA fallback routing |
+1. **Redaction is server-side.** The CLI removes the secrets it recognises (API keys, tokens, private keys, passwords in known shapes) and nothing else. Treat every bundle as still containing secrets and personal data: encrypt at rest, restrict access, and redact before anything is shown to a buyer.
+2. **Code, history and feedback come from GitHub only**, through the Surrender AI GitHub App, and only for the repositories in the seller's installation. The CLI never sends repo files or git history. History holds code and secrets that were deleted since, and other people's names and emails. Pull requests, reviews, comments and issues hold their GitHub usernames and what they wrote. Rule 1 covers all of it: redact secrets, emails, names and usernames before anything is shown to a buyer.
+3. **Buyers and sellers are never connected.** No endpoint returns a seller's name, email or GitHub login to a buyer, and no endpoint lets a buyer send a message to a seller.
+4. **A listing belongs to one account.** Every `/v1/listings/*` call must check the caller owns the listing. A claim token can be attached once.
+5. **Nothing of a task is offered to buyers until its `listed` is true.** It is false on every new task, and the seller sets it task by task.
+6. **Agreements come before uploads.** The web app shows how it works, then the agreements, and only then the CLI command. Both are kept on the account. Someone who runs the CLI first goes through the same two steps when they open its link, before any repo can be connected.
 
----
+## Configuration
 
-## Environment Configuration
-
-### Web Frontend (`web/.env.production`)
 ```bash
+# web/.env.production
 VITE_API_MODE=aws
-VITE_API_BASE_URL=https://api.pittari.dev
-VITE_GITHUB_APP_INSTALL_URL=https://github.com/apps/pittari-app/installations/new
+VITE_API_BASE_URL=https://api.surrender.ai
+
+# CLI
+export SURRENDER_API_URL=https://api.surrender.ai
 ```
 
-### CLI (`~/.config/pittari/config.toml` or env vars)
-```bash
-export PITTARI_API_URL=https://api.pittari.dev
-```
+The CLI refuses any API URL or upload URL that is not `https`, except `localhost` for development.
 
----
+## Upload (CLI)
 
-## REST API Contract (`/v1`)
+The bundle is sent in parts (S3 multipart upload behind presigned URLs) so a failed upload continues from the last finished part. All calls after the first carry `Authorization: Bearer <uploadToken>`.
 
-### 1. Phase-1 Trace Bundle Upload (CLI → AWS)
+### `POST /v1/uploads`
 
-#### `POST /v1/uploads/init`
-Request presigned S3 upload URL for a `.pittari.tar.zst` bundle. Can be called unauthenticated (creates an unclaimed listing tied to a secret `claimToken`).
+Starts an upload and creates an unclaimed listing. No account is needed.
 
-**Request:**
 ```json
 {
-  "bundleSha256": "e3b0c44...",
-  "sizeBytes": 1842310,
+  "bundleSha256": "e3b0c44…",
+  "sizeBytes": 241803992,
   "cliVersion": "0.1.0",
-  "manifest": {
-    "sessionCount": 42,
-    "turnCount": 268,
-    "repoCount": 4,
-    "agents": ["claude-code", "cursor", "antigravity"],
-    "secretsRedacted": 17,
-    "estimatedRangeUsd": { "min": 1200, "max": 3400 }
-  }
+  "manifest": { "sessionCount": 412, "tokenCount": 31400000, "…": "see BUNDLE_SPEC.md" }
 }
 ```
-
-**Response (`201 Created`):**
-```json
-{
-  "uploadId": "upl_01J...",
-  "listingId": "lst_01J...",
-  "claimToken": "clm_9xK2...",
-  "claimUrl": "https://app.pittari.dev/claim/clm_9xK2...",
-  "presignedPutUrl": "https://pittari-uploads.s3.amazonaws.com/...",
-  "expiresInSeconds": 900
-}
-```
-
-#### `POST /v1/uploads/:uploadId/complete`
-Called by the CLI after uploading bytes directly to S3. Server verifies object existence/size and indexes the manifest summary.
-
----
-
-### 2. Claim & Auth (Web → AWS / Cognito)
-
-| Endpoint | Method | Description |
-| :--- | :--- | :--- |
-| `/v1/claim/:claimToken` | `GET` | Public summary of an unclaimed upload (counts, tools, repos, redaction stats — no raw code/text). |
-| `/v1/auth/register` | `POST` | Create account (Cognito SignUp) and return session tokens. |
-| `/v1/auth/login` | `POST` | Sign in (Cognito InitiateAuth) and return session tokens. |
-| `/v1/auth/me` | `GET` | Current authenticated user profile. |
-| `/v1/claim/:claimToken/attach` | `POST` | Attach unclaimed listing to the authenticated user. |
-
----
-
-### 3. Legal Agreements & Tutorial Gate
-
-#### `POST /v1/listings/:listingId/policies/accept`
-Records immutable, versioned, timestamped consent before repo access or processing is allowed.
 
 ```json
 {
-  "usageAgreementVersion": "2026-01",
-  "privacyPolicyVersion": "2026-01",
-  "sellerLicensingVersion": "2026-01",
-  "ownershipAttestation": true
+  "uploadId": "upl_01J…",
+  "uploadToken": "…",
+  "partSizeBytes": 8388608,
+  "listingId": "lst_01J…",
+  "claimToken": "clm_9xK2…",
+  "claimUrl": "https://app.surrender.ai/claim/clm_9xK2…"
 }
 ```
 
-#### `POST /v1/listings/:listingId/tutorial/complete`
-Marks the 5-step onboarding tutorial complete.
+`uploadToken` authorizes only this upload. `claimUrl` is the link the CLI prints when the upload finishes, so it must open the web app (`app.surrender.ai`). `claimToken` must be unguessable: whoever opens `claimUrl` first and signs in owns the listing. Rate-limit this endpoint and cap `sizeBytes`.
 
----
+### `POST /v1/uploads/{uploadId}/parts`
 
-### 4. Repository Access Grants & Phase-2 Repo Bundle Push
+```json
+{ "partNumbers": [1, 2, 3] }
+```
 
-| Endpoint | Method | Description |
+```json
+{ "urls": { "1": "https://…", "2": "https://…", "3": "https://…" } }
+```
+
+Presigned `UploadPart` URLs. The CLI PUTs each part's bytes and keeps the `ETag` response header. It asks for at most 10 URLs at a time, and asks again for a part whose URL has expired (HTTP 403).
+
+### `GET /v1/uploads/{uploadId}`
+
+```json
+{
+  "status": "uploading",
+  "partSizeBytes": 8388608,
+  "completedParts": [{ "partNumber": 1, "etag": "\"9b2c…\"" }]
+}
+```
+
+Called when the CLI resumes. `status` is `uploading`, `complete`, `aborted` or `expired`. For `aborted`, `expired`, or HTTP 403/404/410 the CLI starts a new upload.
+
+### `POST /v1/uploads/{uploadId}/complete`
+
+```json
+{
+  "bundleSha256": "e3b0c44…",
+  "sizeBytes": 241803992,
+  "parts": [{ "partNumber": 1, "etag": "\"9b2c…\"" }]
+}
+```
+
+Completes the multipart upload. Verify the object's size and SHA-256 against the request before marking the listing as uploaded, and do not trust the manifest's counts: recompute them from the bundle.
+
+### What the CLI does on failure
+
+- Retries network errors and HTTP 408, 425, 429, 500, 502, 503, 504 up to 6 times with exponential backoff and jitter.
+- Saves each finished part's ETag to `~/.local/state/surrender/uploads/<sha>.json` (mode `0600`). Running `surrender upload` again continues that upload instead of scanning again. `--fresh` starts over.
+- Abort incomplete multipart uploads with an S3 lifecycle rule (for example after 7 days).
+
+## Accounts and claiming (web)
+
+| Endpoint | Method | Notes |
 | :--- | :--- | :--- |
-| `/v1/listings/:listingId/repos` | `GET` | List all repositories detected in traces, with work-repo safety flags & earnings boost estimates. |
-| `/v1/listings/:listingId/repos/:repoFingerprint/grant` | `POST` | Approve a repo (`method: "github_oauth" | "cli_bundle"`). |
-| `/v1/listings/:listingId/repos/:repoFingerprint/revoke` | `POST` | Revoke access and purge stored repo bundle from S3. |
-| `/v1/listings/:listingId/repos/:repoFingerprint/bundle-init` | `POST` | Called by `pittari push-repos` to get a presigned S3 PUT URL for `<repo>.repo.tar.zst`. |
-| `/v1/listings/:listingId/repos/:repoFingerprint/bundle-complete` | `POST` | Verifies S3 upload and marks repo bundle as received. |
-| `/v1/listings/:listingId/start-processing` | `POST` | Finalizes repo selection, returns rough earnings estimate, and enqueues Step Functions processing job. |
+| `/v1/auth/register` | `POST` | `{ name, email, password }` → `{ user, accessToken }` |
+| `/v1/auth/login` | `POST` | `{ email, password }` → `{ user, accessToken }` |
+| `/v1/auth/google/url` | `POST` | → `{ url }`: Google's consent screen, with a signed, short-lived `state`. Redirect URI: `https://app.surrender.ai/auth/google/callback`. Ask for the `openid` and `email` scopes only. |
+| `/v1/auth/google` | `POST` | `{ code, state }` → `{ user, accessToken }`. Verify `state`, exchange `code` with Google, and sign in the account with that verified email, creating it the first time. |
+| `/v1/auth/me` | `GET` | Current user: `{ id, email, name, createdAt, policiesAccepted, tutorialCompletedAt, quoteRequestedAt }` |
+| `/v1/account/tutorial/complete` | `POST` | The seller finished or skipped "how it works". → the user, with `tutorialCompletedAt` set. |
+| `/v1/account/quote-request` | `POST` | Someone whose data isn't code asks for a custom quote. `{ fullName, datasetSize, dataTypes, industries, primaryLanguage, canLicense }` → the user, with `quoteRequestedAt` set. The choices are the strings in [`web/src/data/quoteRequest.ts`](../web/src/data/quoteRequest.ts). Reject an empty name, and an empty `dataTypes` or `industries`. Store it and notify Surrender AI's team, who reply to the account's email. Once per account: a second call changes nothing. Delete it with the account. |
+| `/v1/account/policies/accept` | `POST` | `{ usageAgreementVersion, privacyPolicyVersion, sellerLicensingVersion, ownershipAttestation }` → the user, with `policiesAccepted` set. Store the versions, the time and the user. Return `policiesAccepted: null` again when a version changes. Required before GitHub can be connected. |
+| `/v1/claim/{claimToken}` | `GET` | Listing summary for the claim page: counts and projects from the manifest. No session text. |
+| `/v1/claim/{claimToken}/attach` | `POST` | Attach the listing to the signed-in user. Fails if another account already has. |
 
----
+## Listing (web)
 
-### 5. Listing Dashboard, Buyer Sharing & Hard Deletion
+Every endpoint returns the full `Listing`.
 
-| Endpoint | Method | Description |
+| Endpoint | Method | Notes |
 | :--- | :--- | :--- |
-| `/v1/listings/:listingId` | `GET` | Full seller listing view: status, earnings estimate, extracted tasks, anonymized buyer samples, sharing status, inquiries. |
-| `/v1/listings/:listingId/sharing` | `PATCH` | Toggle explicit buyer-link permission (`{ "allowBuyerLink": true | false }`). |
-| `/v1/listings/:listingId` | `DELETE` | **Hard delete:** Immediately purges all S3 objects (traces, git bundles, samples) and database rows, invalidating buyer links. |
-| `/v1/buyer/:slug` | `GET` | Public blinded listing view (only when `allowBuyerLink === true`): zero seller PII, dataset scorecard, partial anonymized samples only. |
-| `/v1/buyer/:slug/inquiries` | `POST` | Prospective AI lab submits purchase inquiry / offer. |
+| `/v1/listings` | `GET` | The caller's listings |
+| `/v1/listings/{id}` | `GET` | One listing |
+| `/v1/listings/{id}/github/install-url` | `POST` | → `{ url }`. See below. |
+| `/v1/github/installations` | `POST` | Finish the round trip from GitHub. See below. |
+| `/v1/listings/{id}/start-processing` | `POST` | Needs at least one connected repo. |
+| `/v1/listings/{id}/tasks/{taskId}` | `PATCH` | `{ listed }`. Lists one task for buyers, or takes it off. |
+
+## Projects and deletion (web)
+
+A project is one repo, or one folder when the sessions ran outside a repo. A listing's `projects` holds `{ id, name, remote, onGitHub, sessionCount, tokenCount, connected }` for each, and `remote` is null when no repo is attached. Every session and every task belongs to exactly one project (`task.projectId`).
+
+The same project can be in several uploads. Give it the same `id` in all of them: match by `remote` when there is one, since the CLI's ids can differ between machines.
+
+| Endpoint | Method | Notes |
+| :--- | :--- | :--- |
+| `/v1/projects/{id}` | `DELETE` | Delete one project from every upload of the caller's that holds it: its sessions, everything copied from its repo (code, history, pull requests, reviews, comments and issues), its tasks, their buyer samples and their bounty submissions. A listing left with no projects is deleted too. One left with nothing connected and no tasks goes back to `pending_repos`. → `{ deletedAt, receiptId }` |
+| `/v1/account` | `DELETE` | Delete the caller's account, every listing in it as above, and revoke its access tokens. The web app asks the seller to type "delete my account" first. → `{ deletedAt, receiptId }` |
+
+Both take tasks off sale at once. Licenses buyers already hold are not affected.
+
+## Bounties (web)
+
+Tasks Surrender AI posts for anyone to solve. The main page lists them in its Bounties tab. The mock serves the ones in [`web/src/data/bounties.ts`](../web/src/data/bounties.ts).
+
+Work for a bounty reaches Surrender AI the same way as any other task: sessions uploaded with the CLI, and repos connected. Nothing is uploaded on the bounty page. There the seller picks one of the tasks already built from their uploads and submits it for review.
+
+| Endpoint | Method | Notes |
+| :--- | :--- | :--- |
+| `/v1/bounties` | `GET` | Open bounties → `Bounty[]` |
+| `/v1/bounties/{id}` | `GET` | One bounty: `{ id, field, title, description, criteria, rewardUsd, submission }`. `criteria` is the checklist a solution must meet in full. `rewardUsd` is paid once a solution is verified, and is shown on the list and on the bounty. |
+| `/v1/bounties/{id}/submission` | `PUT` | `{ taskId }` → the `Bounty`. The task must be one built from the caller's own listing. Replaces a submission still in review, and fails once it has been reviewed. |
+| `/v1/bounties/{id}/submission` | `DELETE` | Withdraw a submission still in review → the `Bounty`. |
+
+`submission` is the caller's own: `{ taskId, listingId, taskTitle, status, submittedAt }` or `null`, with `status` one of `in_review`, `accepted` or `rejected`. Nobody sees another seller's submission. Deleting a project removes the submissions of its tasks.
+
+### Estimate
+
+The backend sets `estimate`, always a range: `{ lowUsd, highUsd }`. Responses carry those two amounts only, and nothing that went into them. Keep the low end conservative: a seller should be surprised by a higher sale, not a lower one.
+
+Prices belong to tasks. A task's `estimate` is what it may sell for. A listing's is what the seller may earn, after Surrender AI's 20%: the initial quote until its tasks are built, then a range based on those tasks, which is 0 to 0 when none were built. Its low end also allows for tasks that never sell, so it is lower than the sum of the tasks' low ends. Projects have no price. `listing.tokenCount` counts tokens in the listing's sessions: those of connected projects, or of every project with a GitHub remote before one is connected.
+
+## Choosing repos with the GitHub App
+
+Sellers choose repos on GitHub's own install screen, where GitHub offers **Only select repositories**. Surrender AI never asks for access to all of an account's repos, and has no repo picker of its own.
+
+### In this repo
+
+[`server/src/github.ts`](../server/src/github.ts) is the GitHub side of this section, written so a backend can use it as it is. It keeps no state and has no packages to install. It builds the install URL with its signed `state`, checks that the returning GitHub user can reach the installation, lists the installation's repos, reads those repos, and verifies and reads webhooks. What it leaves to the backend is sign-in, storing which installation belongs to which user and listing, storing what was read, and deleting it.
+
+It reads a repo in two ways. Both refuse a repo the seller did not pick, even a public one.
+
+- `clone(installationId, fullName, dir)` copies the repo with its full commit history as a bare Git repo: every branch and tag, and the commits of every pull request at `refs/pull/<number>/head`. It needs `git` 2.32 or later on the machine. Wikis, submodules and Git LFS files are not copied.
+- `feedback(installationId, fullName)` yields what people wrote about the code, one record at a time: `issue`, `pull_request`, `comment`, `review`, `review_comment` and `commit_comment`. The fields are in [`server/src/feedback.ts`](../server/src/feedback.ts). Bots are included and marked `isBot`. A review comment keeps the line and commit it was written on, so it can be read against the code in the copy. Commits a branch was force-pushed away from may be missing from the copy. GitHub Discussions are not read.
+
+GitHub allows about 5,000 requests an hour, and reviews take one request per pull request. `feedback` waits when it reaches the limit, so run it in a background job, not inside a web request.
+
+[`server/src/server.ts`](../server/src/server.ts) serves the two endpoints below for local development only. It has no accounts, so it listens on `127.0.0.1` and allows browser requests from the local Surrender AI web app's origin only.
+
+### App registration
+
+`make github-app` registers a GitHub App with the settings below and saves its keys to `server/.env`. With no arguments it is set up for local development. For a hosted app, pass your own organization and addresses:
+
+```bash
+make github-app ARGS="--org your-org --public --web-url https://app.surrender.ai --webhook-url https://api.surrender.ai/v1/github/webhook"
+```
+
+- Repository permissions: **Contents**, **Issues**, **Pull requests** and **Metadata**, all read-only. Nothing else. Contents includes commit history. If you add a permission to an app that is already installed, GitHub asks each seller to approve it first.
+- **Request user authorization (OAuth) during installation**: on. GitHub then redirects to the callback URL with a `code`. Exchange it for a user token and check that user's access to the installation.
+- Callback URL: `https://app.surrender.ai/github/callback`.
+- Webhook URL: `https://api.surrender.ai/v1/github/webhook`. GitHub sends `installation` and `installation_repositories` events for this app without a separate subscription, so a listing follows changes made in GitHub's settings. Verify `X-Hub-Signature-256` with the webhook secret and the raw request body before updating a listing.
+
+### Flow
+
+1. The web app opens a new tab, which calls `POST /v1/listings/{id}/github/install-url`. The backend returns `https://github.com/apps/<app-slug>/installations/new?state=<state>`, where `state` is a signed, short-lived value bound to the user and the listing. Until the seller has come back from GitHub once, it returns `https://github.com/login/oauth/authorize?client_id=…&state=<state>` instead (see "Finding connected accounts").
+2. The seller picks an account and repositories on GitHub and installs. GitHub installs an app on one account at a time, so a seller with repos in several accounts does this once for each.
+3. GitHub redirects to `/github/callback?code=…&installation_id=…&setup_action=install&state=…`. `setup_action` is `install`, `update` or `request` (an organization member asked an owner to approve; nothing is installed yet, and the web app shows that).
+4. The web app posts those values to `POST /v1/github/installations`:
+
+   ```json
+   { "installationId": "12345678", "setupAction": "install", "state": "…", "code": "…" }
+   ```
+
+5. The backend must:
+   - verify `state` and that it belongs to the signed-in user;
+   - exchange `code` for a user access token and confirm `installationId` is in `GET /user/installations`. GitHub warns that `installation_id` in this redirect can be spoofed, so it must not be trusted on its own;
+   - list the installation's repositories (`GET /installation/repositories`), match them to the listing's projects by `remote`, and set `connected` on the projects that belong to **that account**. Leave projects of other accounts as they are;
+   - add the installation id and account login to `listing.github`, an array with one entry per account. Replace an entry with the same installation id or login. Return the listing.
+6. When `state` is missing (the seller changed repos from GitHub's settings and GitHub redirected back), look the installation up among those already linked to the signed-in user.
+7. The web app closes the tab. GitHub doesn't redirect after most changes to an account that already has the app, so the page the seller left also reloads the listing whenever they return to it.
+
+#### Finding connected accounts
+
+GitHub's install page is a dead end for an account that already has the app: it may not send the seller back. So the first trip goes to the authorize URL, where GitHub only confirms who the seller is, and returns straight away if they approved Surrender AI before. They come back to the same callback with `code` and `state` but no `installation_id`, and the web app posts `installationId: null`. Connect every installation in `GET /user/installations` that owns one of the listing's projects. If that adds nothing, the web app asks for the URL again and gets the install page.
+
+Keep the seller's user token and refresh token from any exchanged `code`, encrypted, on their **account** rather than the listing. Never send them to a browser. Then on each `GET /v1/listings/{id}` while the listing is `pending_repos` or `ready`, list the seller's installations again and update `connected`. That checks repos off without a click when the seller left halfway, added an account on GitHub, or uploaded again. `accounts` in [`server/src/github.ts`](../server/src/github.ts) does this and renews the token. A refresh token works once, so make one renewal at a time per seller and store the new pair. When it fails with 401, forget the tokens, and the next trip goes to the authorize URL again.
+
+A seller can use two GitHub logins. Remember every installation they connected, and don't disconnect one only because the newest login can't see it: ask about it with `refresh`, and disconnect it when that returns null.
+
+Surrender AI can't pre-select repos for the seller: GitHub's `suggested_target_id` and `repository_ids[]` parameters take numeric ids, and the ids of private repos can't be read before the app is installed.
+
+Projects whose remote is not on github.com, or that have none, have `onGitHub: false` and cannot be connected.
+
+Removing a repo from the installation, or uninstalling the app, must set `connected: false` and delete everything copied from that repo.

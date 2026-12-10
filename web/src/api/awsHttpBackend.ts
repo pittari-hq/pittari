@@ -1,16 +1,17 @@
 import type {
-  BuyerInquiry,
+  Bounty,
+  DeletionReceipt,
+  GitHubInstallResult,
   Listing,
-  PittariApi,
+  SurrenderApi,
   PolicyAcceptance,
-  PublicBuyerListing,
-  RepoAccessMethod,
+  QuoteRequest,
   User,
 } from "./types";
 
-const TOKEN_STORAGE_KEY = "pittari_aws_access_token";
+const TOKEN_STORAGE_KEY = "surrender_aws_access_token";
 
-export class AwsHttpBackend implements PittariApi {
+export class AwsHttpBackend implements SurrenderApi {
   private baseUrl: string;
 
   constructor(baseUrl: string) {
@@ -59,20 +60,30 @@ export class AwsHttpBackend implements PittariApi {
     }
   }
 
-  async register(input: { name: string; email: string; password: string }): Promise<User> {
-    const data = await this.request<{ user: User; accessToken: string }>("/v1/auth/register", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
+  async register(input: {
+    name: string;
+    email: string;
+    password: string;
+  }): Promise<User> {
+    const data = await this.request<{ user: User; accessToken: string }>(
+      "/v1/auth/register",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
     this.setToken(data.accessToken);
     return data.user;
   }
 
   async login(input: { email: string; password: string }): Promise<User> {
-    const data = await this.request<{ user: User; accessToken: string }>("/v1/auth/login", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
+    const data = await this.request<{ user: User; accessToken: string }>(
+      "/v1/auth/login",
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
     this.setToken(data.accessToken);
     return data.user;
   }
@@ -81,68 +92,84 @@ export class AwsHttpBackend implements PittariApi {
     this.setToken(null);
   }
 
+  async getGoogleSignInUrl(): Promise<{ url: string }> {
+    return this.request<{ url: string }>("/v1/auth/google/url", {
+      method: "POST",
+    });
+  }
+
+  async completeGoogleSignIn(result: {
+    code: string;
+    state: string | null;
+  }): Promise<User> {
+    const data = await this.request<{ user: User; accessToken: string }>(
+      "/v1/auth/google",
+      {
+        method: "POST",
+        body: JSON.stringify(result),
+      },
+    );
+    this.setToken(data.accessToken);
+    return data.user;
+  }
+
   async getClaimListing(claimToken: string): Promise<Listing> {
     return this.request<Listing>(`/v1/claim/${encodeURIComponent(claimToken)}`);
   }
 
   async attachClaimToCurrentUser(claimToken: string): Promise<Listing> {
-    return this.request<Listing>(`/v1/claim/${encodeURIComponent(claimToken)}/attach`, {
-      method: "POST",
-    });
+    return this.request<Listing>(
+      `/v1/claim/${encodeURIComponent(claimToken)}/attach`,
+      {
+        method: "POST",
+      },
+    );
   }
 
   async getListing(listingId: string): Promise<Listing> {
-    return this.request<Listing>(`/v1/listings/${encodeURIComponent(listingId)}`);
+    return this.request<Listing>(
+      `/v1/listings/${encodeURIComponent(listingId)}`,
+    );
   }
 
   async listMyListings(): Promise<Listing[]> {
     return this.request<Listing[]>("/v1/listings");
   }
 
+  async completeTutorial(): Promise<User> {
+    return this.request<User>("/v1/account/tutorial/complete", {
+      method: "POST",
+    });
+  }
+
   async acceptPolicies(
-    listingId: string,
     input: Omit<PolicyAcceptance, "acceptedAt">,
-  ): Promise<Listing> {
-    return this.request<Listing>(`/v1/listings/${encodeURIComponent(listingId)}/policies/accept`, {
+  ): Promise<User> {
+    return this.request<User>("/v1/account/policies/accept", {
       method: "POST",
       body: JSON.stringify(input),
     });
   }
 
-  async completeTutorial(listingId: string): Promise<Listing> {
-    return this.request<Listing>(
-      `/v1/listings/${encodeURIComponent(listingId)}/tutorial/complete`,
+  async requestQuote(input: QuoteRequest): Promise<User> {
+    return this.request<User>("/v1/account/quote-request", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async getGitHubInstallUrl(listingId: string): Promise<{ url: string }> {
+    return this.request<{ url: string }>(
+      `/v1/listings/${encodeURIComponent(listingId)}/github/install-url`,
       { method: "POST" },
     );
   }
 
-  async grantRepoAccess(
-    listingId: string,
-    repoFingerprint: string,
-    method: RepoAccessMethod,
-  ): Promise<Listing> {
-    return this.request<Listing>(
-      `/v1/listings/${encodeURIComponent(listingId)}/repos/${encodeURIComponent(repoFingerprint)}/grant`,
-      { method: "POST", body: JSON.stringify({ method }) },
-    );
-  }
-
-  async completeCliRepoPush(listingId: string, repoFingerprint: string): Promise<Listing> {
-    return this.request<Listing>(
-      `/v1/listings/${encodeURIComponent(listingId)}/repos/${encodeURIComponent(repoFingerprint)}/bundle-complete`,
-      { method: "POST", body: JSON.stringify({}) },
-    );
-  }
-
-  async excludeRepo(listingId: string, repoFingerprint: string): Promise<Listing> {
-    return this.request<Listing>(
-      `/v1/listings/${encodeURIComponent(listingId)}/repos/${encodeURIComponent(repoFingerprint)}/revoke`,
-      { method: "POST" },
-    );
-  }
-
-  async revokeRepoAccess(listingId: string, repoFingerprint: string): Promise<Listing> {
-    return this.excludeRepo(listingId, repoFingerprint);
+  async completeGitHubInstall(result: GitHubInstallResult): Promise<Listing> {
+    return this.request<Listing>("/v1/github/installations", {
+      method: "POST",
+      body: JSON.stringify(result),
+    });
   }
 
   async startProcessing(listingId: string): Promise<Listing> {
@@ -156,37 +183,54 @@ export class AwsHttpBackend implements PittariApi {
     return this.getListing(listingId);
   }
 
-  async setBuyerLinkPermission(listingId: string, allow: boolean): Promise<Listing> {
-    return this.request<Listing>(`/v1/listings/${encodeURIComponent(listingId)}/sharing`, {
-      method: "PATCH",
-      body: JSON.stringify({ allowBuyerLink: allow }),
-    });
+  async setTaskListed(
+    listingId: string,
+    taskId: string,
+    listed: boolean,
+  ): Promise<Listing> {
+    return this.request<Listing>(
+      `/v1/listings/${encodeURIComponent(listingId)}/tasks/${encodeURIComponent(taskId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ listed }),
+      },
+    );
   }
 
-  async deleteListingPermanently(
-    listingId: string,
-  ): Promise<{ deletedAt: string; receiptId: string }> {
-    return this.request<{ deletedAt: string; receiptId: string }>(
-      `/v1/listings/${encodeURIComponent(listingId)}`,
+  async deleteProject(projectId: string): Promise<DeletionReceipt> {
+    return this.request<DeletionReceipt>(
+      `/v1/projects/${encodeURIComponent(projectId)}`,
       { method: "DELETE" },
     );
   }
 
-  async getPublicBuyerListing(buyerSlug: string): Promise<PublicBuyerListing | null> {
-    try {
-      return await this.request<PublicBuyerListing>(`/v1/buyer/${encodeURIComponent(buyerSlug)}`);
-    } catch {
-      return null;
-    }
+  async deleteAccount(): Promise<DeletionReceipt> {
+    const receipt = await this.request<DeletionReceipt>("/v1/account", {
+      method: "DELETE",
+    });
+    this.setToken(null);
+    return receipt;
   }
 
-  async submitBuyerInquiry(
-    buyerSlug: string,
-    input: { organization: string; contactEmail: string; offerNote: string },
-  ): Promise<BuyerInquiry> {
-    return this.request<BuyerInquiry>(`/v1/buyer/${encodeURIComponent(buyerSlug)}/inquiries`, {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
+  async listBounties(): Promise<Bounty[]> {
+    return this.request<Bounty[]>("/v1/bounties");
+  }
+
+  async getBounty(bountyId: string): Promise<Bounty> {
+    return this.request<Bounty>(`/v1/bounties/${encodeURIComponent(bountyId)}`);
+  }
+
+  async submitBountyTask(bountyId: string, taskId: string): Promise<Bounty> {
+    return this.request<Bounty>(
+      `/v1/bounties/${encodeURIComponent(bountyId)}/submission`,
+      { method: "PUT", body: JSON.stringify({ taskId }) },
+    );
+  }
+
+  async withdrawBountySubmission(bountyId: string): Promise<Bounty> {
+    return this.request<Bounty>(
+      `/v1/bounties/${encodeURIComponent(bountyId)}/submission`,
+      { method: "DELETE" },
+    );
   }
 }

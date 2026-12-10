@@ -1,0 +1,20 @@
+{
+  "name": "surrender-server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The Surrender AI GitHub App: lets a seller pick repos on GitHub and gives Surrender AI read-only access to them.",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node --watch --watch-preserve-output src/main.ts",
+    "github-app": "node src/setup.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

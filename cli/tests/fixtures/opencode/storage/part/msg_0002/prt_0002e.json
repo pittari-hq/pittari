@@ -1,0 +1,20 @@
+{
+  "id": "prt_0002e",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "messageID": "msg_0002",
+  "type": "tool",
+  "callID": "toolu_bash_1",
+  "tool": "bash",
+  "state": {
+    "status": "error",
+    "input": {
+      "command": "pytest -q",
+      "description": "run tests"
+    },
+    "error": "1 failed",
+    "time": {
+      "start": 1762076102800,
+      "end": 1762076103900
+    }
+  }
+}

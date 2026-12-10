@@ -1,238 +1,258 @@
+import { BOUNTIES } from "../data/bounties";
+import { addRanges } from "../lib/money";
+import { sameProject } from "../lib/projects";
 import type {
-  BuyerInquiry,
+  Bounty,
+  BountySubmission,
   BuyerSample,
+  DeletionReceipt,
+  EstimateRange,
   ExtractedTask,
+  GitHubConnection,
+  GitHubInstallResult,
   Listing,
-  PittariApi,
+  SurrenderApi,
   PolicyAcceptance,
-  PublicBuyerListing,
-  RepoAccessMethod,
-  RepoRecord,
+  QuoteRequest,
+  Project,
   TaskDifficulty,
   User,
-  ValuationBreakdown,
 } from "./types";
 
-const STATE_KEY = "pittari_mock_state_v1";
+const STATE_KEY = "surrender_mock_state_v2";
+/** Where demo data was kept before the rename. */
+const OLD_STATE_KEY = "pittari_mock_state_v2";
 
-interface MockState {
-  users: Record<string, { user: User; password: string }>;
-  currentUserId: string | null;
-  listings: Record<string, Listing>;
+// Made up for the demo. The real estimate is worked out on the server, which returns only the figure.
+export const USD_PER_MILLION_TOKENS = 150;
+export const SELLER_SHARE = 0.8;
+// The low end is conservative on purpose: a task may go for a fifth of its high price,
+// and only half of the tasks may sell at all.
+export const TASK_LOW = 0.2;
+export const SOLD_LOW = 0.5;
+
+/** In the mock, "GitHub" is a page of this app. The real API returns a github.com URL. */
+export const DEMO_GITHUB_PATH = "/github/demo";
+const DEMO_INSTALLATION_PREFIX = "demo";
+
+const DEMO_GOOGLE_CODE = "demo";
+export const DEMO_GOOGLE_EMAIL = "demo@example.com";
+
+/** What a listing saved by an earlier version of the demo may still carry. */
+interface SavedBefore {
+  policiesAccepted?: PolicyAcceptance | null;
+  tutorialCompletedAt?: string | null;
+  allowBuyerSamples?: boolean;
+  repos?: Record<string, unknown>[];
+  estimatedValueUsd?: number;
+  /** One GitHub account, or none, when a listing could only have one. */
+  github?: GitHubConnection | GitHubConnection[] | null;
 }
 
-const LANG_MULT: Record<string, number> = {
-  Rust: 1.45,
-  "C++": 1.4,
-  CUDA: 1.65,
-  Go: 1.25,
-  TypeScript: 1.15,
-  Python: 1.15,
-};
+interface SavedTaskBefore {
+  originalRepoName?: string;
+  estimatedValueUsd?: number;
+}
 
-function defaultMockRepos(): RepoRecord[] {
+interface MockState {
+  /** `password` is null for an account that signs in with Google. */
+  users: Record<string, { user: User; password: string | null }>;
+  currentUserId: string | null;
+  listings: Record<string, Listing>;
+  /** User id -> what the local GitHub server gave this browser to ask about their GitHub accounts again. */
+  githubAccounts?: Record<string, KeptGitHub>;
+  /** What was kept before, for each listing: one value, or one for each installation. */
+  githubConnections?: Record<string, string | Record<string, string>>;
+  /** User id -> bounty id -> the task they submitted. */
+  bountySubmissions?: Record<string, Record<string, BountySubmission>>;
+  /** User id -> what they told Surrender AI about their data. It stays in this browser. */
+  quoteRequests?: Record<string, QuoteRequest>;
+}
+
+interface LocalGitHubAccounts {
+  connections: LocalGitHubConnection[];
+  authorization: string;
+}
+
+/** Belongs to the seller rather than to an upload, so a new upload starts with their repos connected. */
+interface KeptGitHub {
+  /** Finds every account of theirs that has the app. Null until they come back from GitHub once. */
+  authorization: string | null;
+  /** Installation id -> the value that asks about that account. */
+  connections: Record<string, string>;
+}
+
+/** One account, as the local GitHub server (`server/`) describes it once the real GitHub has confirmed it. */
+interface LocalGitHubConnection {
+  installationId: string;
+  accountLogin: string;
+  /** `github.com/owner/name`, lower case, for every repo the seller picked. */
+  repositories: string[];
+  connection: string;
+}
+
+class LocalGitHubError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function project(
+  id: string,
+  name: string,
+  remote: string | null,
+  sessionCount: number,
+  tokenCount: number,
+): Project {
+  return {
+    id,
+    name,
+    remote,
+    onGitHub: remote?.startsWith("github.com/") ?? false,
+    sessionCount,
+    tokenCount,
+    connected: false,
+  };
+}
+
+function defaultMockProjects(): Project[] {
   return [
-    {
-      repoFingerprint: "a91f40c7e8d21b93",
-      displayName: "raft-kv-engine",
-      normalizedRemote: "github.com/personal-dev/raft-kv-engine",
-      primaryLanguage: "Rust",
-      languages: { Rust: 48, Shell: 5, Python: 4 },
-      totalCommits: 184,
-      sessionCount: 19,
-      turnCount: 138,
-      correctionTurnCount: 31,
-      verifiedTestSessions: 14,
-      agentsUsed: ["claude-code", "cursor"],
-      hasDockerfile: true,
-      hasLockfile: true,
-      workRepoWarning: false,
-      workRepoReason: null,
-      estimatedValueMinUsd: 1680,
-      estimatedValueMaxUsd: 3920,
-      accessStatus: "pending",
-    },
-    {
-      repoFingerprint: "4b88e12d0f3a91c2",
-      displayName: "stream-eval-harness",
-      normalizedRemote: "github.com/personal-dev/stream-eval-harness",
-      primaryLanguage: "Python",
-      languages: { Python: 62, TypeScript: 18, SQL: 7 },
-      totalCommits: 96,
-      sessionCount: 14,
-      turnCount: 89,
-      correctionTurnCount: 18,
-      verifiedTestSessions: 11,
-      agentsUsed: ["claude-code", "antigravity", "codex"],
-      hasDockerfile: true,
-      hasLockfile: true,
-      workRepoWarning: false,
-      workRepoReason: null,
-      estimatedValueMinUsd: 920,
-      estimatedValueMaxUsd: 2140,
-      accessStatus: "pending",
-    },
-    {
-      repoFingerprint: "c309da115f7e22b0",
-      displayName: "canvas-diff-workbench",
-      normalizedRemote: "github.com/personal-dev/canvas-diff-workbench",
-      primaryLanguage: "TypeScript",
-      languages: { TypeScript: 74, CSS: 12 },
-      totalCommits: 63,
-      sessionCount: 9,
-      turnCount: 54,
-      correctionTurnCount: 11,
-      verifiedTestSessions: 6,
-      agentsUsed: ["cursor", "grok"],
-      hasDockerfile: false,
-      hasLockfile: true,
-      workRepoWarning: false,
-      workRepoReason: null,
-      estimatedValueMinUsd: 480,
-      estimatedValueMaxUsd: 1120,
-      accessStatus: "pending",
-    },
-    {
-      repoFingerprint: "f810bc44a01e77d9",
-      displayName: "acme-corp/internal-ledger-svc",
-      normalizedRemote: "ghe.acmecorp.internal/payments/internal-ledger-svc",
-      primaryLanguage: "Go",
-      languages: { Go: 91, SQL: 14 },
-      totalCommits: 412,
-      sessionCount: 12,
-      turnCount: 77,
-      correctionTurnCount: 16,
-      verifiedTestSessions: 9,
-      agentsUsed: ["claude-code"],
-      hasDockerfile: true,
-      hasLockfile: true,
-      workRepoWarning: true,
-      workRepoReason: "Enterprise/corporate git host detected; Non-personal git author domain (@acmecorp.com)",
-      estimatedValueMinUsd: 840,
-      estimatedValueMaxUsd: 1960,
-      accessStatus: "excluded",
-    },
+    project(
+      "a91f40c7e8d21b93",
+      "personal-dev/raft-kv-engine",
+      "github.com/personal-dev/raft-kv-engine",
+      19,
+      11_400_000,
+    ),
+    project(
+      "4b88e12d0f3a91c2",
+      "personal-dev/stream-eval-harness",
+      "github.com/personal-dev/stream-eval-harness",
+      14,
+      6_200_000,
+    ),
+    project(
+      "c309da115f7e22b0",
+      "personal-dev/canvas-diff-workbench",
+      "github.com/personal-dev/canvas-diff-workbench",
+      9,
+      3_400_000,
+    ),
+    project(
+      "f810bc44a01e77d9",
+      "payments/internal-ledger-svc",
+      "git.acmecorp.example/payments/internal-ledger-svc",
+      12,
+      5_600_000,
+    ),
+    project("p_5c1e09ab", "weekend-scripts", null, 4, 700_000),
   ];
 }
 
-export function computeValuation(
-  repos: RepoRecord[],
-  totalSessions: number,
-  options: { connectedOnly?: boolean } = {},
-): ValuationBreakdown {
-  const active = repos.filter(
-    (r) => r.accessStatus === "connected" || r.accessStatus === "approved_awaiting_push",
-  );
-  const pool = options.connectedOnly
-    ? active
-    : active.length > 0
-      ? active
-      : repos.filter((r) => !r.workRepoWarning);
+const PROCESSING_STAGES = [
+  { key: "ingest", label: "Checking uploads" },
+  { key: "scrub", label: "Redacting secrets and personal details" },
+  { key: "extract", label: "Building tasks" },
+  { key: "verify", label: "Writing tests" },
+  { key: "samples", label: "Preparing buyer samples" },
+];
 
-  if (options.connectedOnly && pool.length === 0) {
-    return {
-      qualifyingSessions: 0,
-      estimatedTasksMin: 0,
-      estimatedTasksMax: 0,
-      grossMinUsd: 0,
-      grossMaxUsd: 0,
-      sellerNetMinUsd: 0,
-      sellerNetMaxUsd: 0,
-      sellerSharePct: 80,
-      pittariFeePct: 20,
-      factors: [
-        {
-          label: "Connect repositories below",
-          detail: "Approve at least one repository to unlock commit-level valuation",
-          multiplier: "—",
-        },
-      ],
-    };
-  }
-
-  let grossMin = 0;
-  let grossMax = 0;
-  let qualifyingSessions = 0;
-  let totalCorrections = 0;
-  let verifiedTestSessions = 0;
-
-  for (const r of pool) {
-    const mult = LANG_MULT[r.primaryLanguage] ?? 1.0;
-    const base =
-      r.sessionCount * 42 +
-      r.correctionTurnCount * 28 +
-      r.verifiedTestSessions * 48 +
-      (r.totalCommits >= 25 ? 120 : 40);
-    const grossMid = base * mult;
-    grossMin += grossMid * 0.65;
-    grossMax += grossMid * 1.45;
-    qualifyingSessions += r.sessionCount;
-    totalCorrections += r.correctionTurnCount;
-    verifiedTestSessions += r.verifiedTestSessions;
-  }
-
-  if (pool.length === 0 && totalSessions > 0) {
-    qualifyingSessions = Math.max(1, Math.round(totalSessions * 0.6));
-    grossMin = qualifyingSessions * 45;
-    grossMax = qualifyingSessions * 110;
-  }
-
-  const gMin = Math.round(grossMin / 25) * 25;
-  const gMax = Math.max(gMin + 150, Math.round(grossMax / 25) * 25);
-  const netMin = Math.round(gMin * 0.8);
-  const netMax = Math.round(gMax * 0.8);
-
-  const estMin = Math.max(2, Math.round(qualifyingSessions * 0.65));
-  const estMax = Math.max(estMin + 2, Math.round(qualifyingSessions * 1.2));
-
-  const langs = Array.from(new Set(pool.map((r) => r.primaryLanguage)));
-  const hasHighDemandLang = langs.some((l) => (LANG_MULT[l] ?? 1) >= 1.25);
-
+/** To the nearest $5, with the low end always rounded down. */
+function range(low: number, high: number): EstimateRange {
   return {
-    qualifyingSessions,
-    estimatedTasksMin: estMin,
-    estimatedTasksMax: estMax,
-    grossMinUsd: gMin,
-    grossMaxUsd: gMax,
-    sellerNetMinUsd: netMin,
-    sellerNetMaxUsd: netMax,
-    sellerSharePct: 80,
-    pittariFeePct: 20,
-    factors: [
-      {
-        label: "Human Steering & Course-Corrections",
-        detail: `${totalCorrections} developer intervention turns where you corrected agent mistakes`,
-        multiplier: totalCorrections >= 25 ? "2.4x" : totalCorrections >= 10 ? "1.8x" : "1.3x",
-      },
-      {
-        label: "Automated Verifier Coverage",
-        detail: `${verifiedTestSessions} sessions with captured passing build/test runs`,
-        multiplier: verifiedTestSessions >= 10 ? "1.5x" : "1.2x",
-      },
-      {
-        label: "Commit-Level Git Replayability",
-        detail: `${pool.reduce((s, r) => s + r.totalCommits, 0)} commits across ${pool.length} approved repo(s)`,
-        multiplier: pool.length > 0 ? "1.3x" : "0.75x",
-      },
-      {
-        label: "Language & Domain Scarcity",
-        detail: langs.length ? langs.join(", ") : "General software engineering",
-        multiplier: hasHighDemandLang ? "1.4x" : "1.15x",
-      },
-    ],
+    lowUsd: Math.floor(low / 5) * 5,
+    highUsd: Math.round(high / 5) * 5,
   };
+}
+
+const atFlatRate = (tokens: number) =>
+  (tokens * USD_PER_MILLION_TOKENS) / 1_000_000;
+
+/** What one task may sell for. */
+function taskEstimate(tokens: number): EstimateRange {
+  const high = atFlatRate(tokens);
+  return range(high * TASK_LOW, high);
+}
+
+/**
+ * The listing's estimate covers the sessions in connected projects. Before any repo is
+ * connected it covers every project that could be: the "if you connect these" figure.
+ */
+export function withEstimate(listing: Listing): Listing {
+  const connected = listing.projects.filter((p) => p.connected);
+  const pool =
+    connected.length > 0
+      ? connected
+      : listing.projects.filter((p) => p.onGitHub);
+  listing.tokenCount = pool.reduce((sum, p) => sum + p.tokenCount, 0);
+  // Pay follows tasks: once they are built the estimate comes from them, and is nothing
+  // when none were built. Before that it is the quote. Both are after Surrender AI's cut.
+  if (listing.status === "ready") {
+    const { lowUsd, highUsd } = addRanges(listing.tasks.map((t) => t.estimate));
+    listing.estimate = range(
+      SELLER_SHARE * SOLD_LOW * lowUsd,
+      SELLER_SHARE * highUsd,
+    );
+  } else {
+    const high = SELLER_SHARE * atFlatRate(listing.tokenCount);
+    listing.estimate = range(high * TASK_LOW * SOLD_LOW, high);
+  }
+  return listing;
+}
+
+/** The GitHub account a project's repo belongs to, lower case. Null for a project with no GitHub repo. */
+export function githubOwner(p: Project): string | null {
+  return p.onGitHub && p.remote ? p.remote.toLowerCase().split("/")[1] : null;
+}
+
+/**
+ * Connect one GitHub account: exactly the repos of that account that `isPicked` accepts.
+ * Repos of other accounts are left as they are.
+ */
+function connectAccount(
+  listing: Listing,
+  account: GitHubConnection,
+  isPicked: (p: Project) => boolean,
+): void {
+  const login = account.accountLogin.toLowerCase();
+  // The same installation under an old name, or the app installed again on the same account.
+  const replaced = listing.github.filter(
+    (g) =>
+      g.installationId === account.installationId ||
+      g.accountLogin.toLowerCase() === login,
+  );
+  disconnectAccounts(listing, replaced);
+  listing.github.push(account);
+  for (const p of listing.projects)
+    if (githubOwner(p) === login) p.connected = isPicked(p);
+}
+
+function disconnectAccounts(listing: Listing, gone: GitHubConnection[]): void {
+  const logins = new Set(gone.map((g) => g.accountLogin.toLowerCase()));
+  for (const p of listing.projects)
+    if (logins.has(githubOwner(p) ?? "")) p.connected = false;
+  listing.github = listing.github.filter((g) => !gone.includes(g));
+}
+
+/** The mock's stand-in for a GitHub installation id carries the selection itself. */
+export function demoInstallationId(projectIds: string[]): string {
+  return [DEMO_INSTALLATION_PREFIX, ...projectIds].join(".");
 }
 
 function generateTasksAndSamples(listing: Listing): {
   tasks: ExtractedTask[];
   samples: BuyerSample[];
 } {
-  const connected = listing.repos.filter(
-    (r) => r.accessStatus === "connected" || r.accessStatus === "approved_awaiting_push",
-  );
-  const sourceRepos = connected.length > 0 ? connected : listing.repos.slice(0, 2);
+  const sources = listing.projects.filter((p) => p.connected);
 
-  const aliasNames = ["service-alpha", "engine-beta", "workbench-gamma", "runtime-delta"];
+  const aliasNames = [
+    "service-alpha",
+    "engine-beta",
+    "workbench-gamma",
+    "runtime-delta",
+  ];
   const templates = [
     {
       title: "Resolve split-brain log truncation during leader failover",
@@ -245,17 +265,34 @@ function generateTasksAndSamples(listing: Listing): {
         "All linearizability and partition-recovery integration tests pass without flakiness across 50 seeds.",
         "Zero new external dependencies added; reuses existing term-epoch metadata struct.",
       ],
-      verifier: ["cargo test --test failover_linearizability", "cargo clippy -- -D warnings"],
-      filesTouched: 7,
-      linesAdded: 214,
-      linesRemoved: 68,
-      valueUsd: 420,
-      badAttempt: "Proposed truncating the entire WAL buffer on any term mismatch and mocking the Raft transport in tests.",
+      languages: ["Rust"],
+      verifier: "cargo test --test failover_linearizability",
+      files: [
+        { path: "src/replication/log.rs", linesAdded: 78, linesRemoved: 31 },
+        {
+          path: "src/replication/snapshot.rs",
+          linesAdded: 41,
+          linesRemoved: 14,
+        },
+        { path: "src/raft/term.rs", linesAdded: 22, linesRemoved: 6 },
+        { path: "src/raft/election.rs", linesAdded: 12, linesRemoved: 9 },
+        { path: "src/storage/wal.rs", linesAdded: 9, linesRemoved: 4 },
+        { path: "tests/sim.rs", linesAdded: 18, linesRemoved: 2 },
+        {
+          path: "tests/failover_linearizability.rs",
+          linesAdded: 34,
+          linesRemoved: 2,
+        },
+      ],
+      tokens: 2_800_000,
+      badAttempt:
+        "Proposed truncating the entire WAL buffer on any term mismatch and mocking the Raft transport in tests.",
       humanCorrection:
-        "No—don't mock the transport layer and never truncate committed indexes. Compare prev_log_term against the snapshot watermark first and reuse PartitionNet in tests/sim.rs.",
+        "No, don't mock the transport layer and never truncate committed indexes. Compare prev_log_term against the snapshot watermark first and reuse PartitionNet in tests/sim.rs.",
     },
     {
-      title: "Fix memory leak & backpressure stall in async streaming evaluator",
+      title:
+        "Fix memory leak & backpressure stall in async streaming evaluator",
       difficulty: "hard" as TaskDifficulty,
       problemStatement:
         "Long-running streaming evaluation jobs gradually exhaust worker memory when downstream sinks slow down. Bounded queue handoff currently drops cancellation signals, leaving orphaned coroutine tasks alive after client disconnects.",
@@ -265,12 +302,26 @@ function generateTasksAndSamples(listing: Listing): {
         "Does not swallow structured timeout telemetry emitted by existing observability hooks.",
         "Regression benchmark confirms steady-state RSS below 180MB over 10k streamed items.",
       ],
-      verifier: ["pytest tests/test_backpressure.py -v", "mypy src/evaluator"],
-      filesTouched: 5,
-      linesAdded: 146,
-      linesRemoved: 52,
-      valueUsd: 310,
-      badAttempt: "Replaced asyncio.Queue with an unbounded deque and added a bare try/except pass around CancelledError.",
+      languages: ["Python"],
+      verifier: "pytest tests/test_backpressure.py -v",
+      files: [
+        { path: "src/evaluator/stream.py", linesAdded: 52, linesRemoved: 24 },
+        { path: "src/evaluator/queue.py", linesAdded: 31, linesRemoved: 15 },
+        {
+          path: "src/evaluator/middleware/metrics.py",
+          linesAdded: 14,
+          linesRemoved: 6,
+        },
+        { path: "tests/test_backpressure.py", linesAdded: 41, linesRemoved: 5 },
+        {
+          path: "benchmarks/rss_steady_state.py",
+          linesAdded: 8,
+          linesRemoved: 2,
+        },
+      ],
+      tokens: 2_100_000,
+      badAttempt:
+        "Replaced asyncio.Queue with an unbounded deque and added a bare try/except pass around CancelledError.",
       humanCorrection:
         "Actually, catching CancelledError without re-raising hides shutdown hangs. Keep bounded maxsize=64 and wire TaskGroup cancellation through the existing MetricsMiddleware.",
     },
@@ -284,17 +335,28 @@ function generateTasksAndSamples(listing: Listing): {
         "Avoids full DOM layout thrashing on every scroll tick (keeps frame time under 8ms).",
         "Preserves accessibility focus order and Shift+J/K keyboard shortcuts.",
       ],
-      verifier: ["npm run typecheck", "npx vitest run src/diff/virtualizer.test.ts"],
-      filesTouched: 4,
-      linesAdded: 119,
-      linesRemoved: 41,
-      valueUsd: 245,
-      badAttempt: "Triggered window.scrollTo inside a React useEffect after measuring every row via getBoundingClientRect.",
+      languages: ["TypeScript", "CSS"],
+      verifier: "npx vitest run src/diff/virtualizer.test.ts",
+      files: [
+        { path: "src/diff/virtualizer.ts", linesAdded: 48, linesRemoved: 22 },
+        { path: "src/diff/fenwick.ts", linesAdded: 19, linesRemoved: 4 },
+        { path: "src/diff/DiffPane.tsx", linesAdded: 13, linesRemoved: 9 },
+        { path: "src/diff/pane.css", linesAdded: 4, linesRemoved: 2 },
+        {
+          path: "src/diff/virtualizer.test.ts",
+          linesAdded: 35,
+          linesRemoved: 4,
+        },
+      ],
+      tokens: 1_600_000,
+      badAttempt:
+        "Triggered window.scrollTo inside a React useEffect after measuring every row via getBoundingClientRect.",
       humanCorrection:
         "That causes visible layout jitter on 10k-line diffs. Compute cumulative prefix heights in the existing Fenwick tree index instead of querying DOM rects.",
     },
     {
-      title: "Harden idempotent retry state machine against duplicate webhook replays",
+      title:
+        "Harden idempotent retry state machine against duplicate webhook replays",
       difficulty: "medium" as TaskDifficulty,
       problemStatement:
         "Concurrent delivery of identical webhook events within the same millisecond window bypasses the read-then-insert idempotency guard, triggering duplicate downstream job scheduling.",
@@ -303,17 +365,26 @@ function generateTasksAndSamples(listing: Listing): {
         "Returns deterministic 200 replay payloads for duplicate keys while preserving original audit timestamps.",
         "Concurrency test spawns 20 parallel deliveries and asserts exactly one job enqueued.",
       ],
-      verifier: ["pytest tests/test_idempotency.py -k concurrent", "ruff check ."],
-      filesTouched: 3,
-      linesAdded: 84,
-      linesRemoved: 27,
-      valueUsd: 190,
-      badAttempt: "Added an in-memory Python set to deduplicate event IDs before hitting storage.",
+      languages: ["Python", "SQL"],
+      verifier: "pytest tests/test_idempotency.py -k concurrent",
+      files: [
+        { path: "src/webhooks/handler.py", linesAdded: 29, linesRemoved: 19 },
+        {
+          path: "migrations/0042_idempotency_keys_unique.sql",
+          linesAdded: 11,
+          linesRemoved: 0,
+        },
+        { path: "tests/test_idempotency.py", linesAdded: 44, linesRemoved: 8 },
+      ],
+      tokens: 1_300_000,
+      badAttempt:
+        "Added an in-memory Python set to deduplicate event IDs before hitting storage.",
       humanCorrection:
         "An in-memory set breaks across multiple worker replicas. Use an atomic INSERT ... ON CONFLICT DO NOTHING on the idempotency_keys table.",
     },
     {
-      title: "Implement deterministic incremental cache invalidation for graph builds",
+      title:
+        "Implement deterministic incremental cache invalidation for graph builds",
       difficulty: "frontier" as TaskDifficulty,
       problemStatement:
         "Transitive header/schema edits fail to invalidate leaf build targets when symlinked workspace paths are referenced via relative imports, causing stale test binaries to pass falsely.",
@@ -322,14 +393,33 @@ function generateTasksAndSamples(listing: Listing): {
         "Detects cyclic symlinks gracefully with actionable diagnostics instead of infinite recursion.",
         "Incremental rebuild time stays within 5% of baseline on clean cache hits.",
       ],
-      verifier: ["cargo test --workspace", "pytest tests/test_cache_graph.py"],
-      filesTouched: 6,
-      linesAdded: 192,
-      linesRemoved: 59,
-      valueUsd: 385,
-      badAttempt: "Cleared the entire build cache directory whenever any timestamp changed.",
+      languages: ["Rust", "Python"],
+      verifier: "cargo test --workspace",
+      files: [
+        { path: "crates/graph/src/edges.rs", linesAdded: 57, linesRemoved: 23 },
+        { path: "crates/graph/src/hash.rs", linesAdded: 38, linesRemoved: 17 },
+        {
+          path: "crates/graph/src/symlink.rs",
+          linesAdded: 44,
+          linesRemoved: 0,
+        },
+        {
+          path: "crates/cli/src/diagnostics.rs",
+          linesAdded: 12,
+          linesRemoved: 6,
+        },
+        {
+          path: "crates/graph/tests/invalidation.rs",
+          linesAdded: 21,
+          linesRemoved: 9,
+        },
+        { path: "tests/test_cache_graph.py", linesAdded: 20, linesRemoved: 4 },
+      ],
+      tokens: 2_600_000,
+      badAttempt:
+        "Cleared the entire build cache directory whenever any timestamp changed.",
       humanCorrection:
-        "Don't nuke the whole cache—that kills incremental perf. Canonicalize paths at graph insertion and hash realpath + file digest.",
+        "Don't nuke the whole cache. That kills incremental perf. Canonicalize paths at graph insertion and hash realpath + file digest.",
     },
   ];
 
@@ -337,76 +427,55 @@ function generateTasksAndSamples(listing: Listing): {
   const samples: BuyerSample[] = [];
 
   templates.forEach((tpl, idx) => {
-    const repo = sourceRepos[idx % sourceRepos.length];
+    const source = sources[idx % sources.length];
     const repoAlias = aliasNames[idx % aliasNames.length];
     const taskId = `tsk_${listing.id.slice(-4)}_${idx + 1}`;
-    const lang = repo?.primaryLanguage || "TypeScript";
-    const agent = repo?.agentsUsed[0] || listing.agents[0] || "claude-code";
-    const commitShort = (repo?.repoFingerprint || "8f3c91a2").slice(0, 7);
+    const repoName = source?.name ?? "personal-project";
 
     tasks.push({
       id: taskId,
       repoAlias,
-      originalRepoName: repo?.displayName || "personal-project",
+      projectId: source?.id ?? "",
       title: tpl.title,
       difficulty: tpl.difficulty,
-      primaryLanguage: lang,
-      sourceAgent: agent,
-      baseCommitShort: commitShort,
-      commitsInTask: 2 + (idx % 3),
+      languages: tpl.languages,
+      sourceAgent: listing.agents[0] ?? "claude-code",
       humanGuidanceTurns: 2 + (idx % 3),
       problemStatement: tpl.problemStatement,
       humanGuidanceRubric: tpl.rubric,
-      verifierCommands: tpl.verifier,
-      filesTouched: tpl.filesTouched,
-      linesAdded: tpl.linesAdded,
-      linesRemoved: tpl.linesRemoved,
-      estimatedTaskValueUsd: tpl.valueUsd,
+      filesChanged: tpl.files,
+      tokenCount: tpl.tokens,
+      estimate: taskEstimate(tpl.tokens),
+      listed: false,
     });
 
-    // Only expose up to 3 partial anonymized samples to buyers
+    // Buyers only ever see a few redacted excerpts, never whole tasks.
     if (idx < 3) {
       samples.push({
         id: `smp_${taskId}`,
         taskId,
         title: tpl.title,
         difficulty: tpl.difficulty,
-        language: lang,
+        language: tpl.languages[0],
         anonymizedRepoAlias: repoAlias,
-        partialPromptExcerpt: `${tpl.problemStatement.slice(0, 195)}… [partial sample — full repo & commit graph delivered upon purchase]`,
         partialTrajectoryExcerpt: [
           {
             role: "user",
-            label: "Initial Developer Prompt (Anonymized)",
             excerpt: `In /workspace/${repoAlias}, ${tpl.title.toLowerCase()} without breaking existing contracts.`,
           },
-          {
-            role: "assistant",
-            label: "Agent Initial Attempt (Suboptimal)",
-            excerpt: tpl.badAttempt,
-          },
-          {
-            role: "human_correction",
-            label: "Developer Steering / Critique (High-Value RL Signal)",
-            excerpt: tpl.humanCorrection,
-          },
-          {
-            role: "tool",
-            label: "Verifier Run (Passing)",
-            excerpt: `$ ${tpl.verifier[0]}  →  exit_code=0 (all checks passed)`,
-          },
+          { role: "assistant", excerpt: tpl.badAttempt },
+          { role: "human_correction", excerpt: tpl.humanCorrection },
+          { role: "tool", excerpt: `$ ${tpl.verifier}  →  passed` },
         ],
-        rubricPreview: tpl.rubric.slice(0, 3),
-        verifierSummary: `${tpl.verifier.length} automated verifier command(s) • ${tpl.filesTouched} files touched (+${tpl.linesAdded}/-${tpl.linesRemoved})`,
         redactionsApplied: [
           {
             category: "repo_name",
-            beforePreview: repo?.displayName || "my-private-repo",
+            beforePreview: repoName,
             afterPreview: repoAlias,
           },
           {
             category: "path",
-            beforePreview: `/Users/dev/code/${repo?.displayName || "repo"}/src/...`,
+            beforePreview: `/Users/dev/code/${repoName}/src/...`,
             afterPreview: `/workspace/${repoAlias}/src/...`,
           },
           {
@@ -427,61 +496,300 @@ function generateTasksAndSamples(listing: Listing): {
   return { tasks, samples };
 }
 
-function decodeHashBundle(hashBundlePayload: string): Partial<Listing> | null {
+/** Read the counts `surrender upload --local-preview` put in the link. */
+function decodeBundleSummary(encoded: string): Partial<Listing> | null {
   try {
-    const pad = hashBundlePayload.length % 4 === 0 ? "" : "=".repeat(4 - (hashBundlePayload.length % 4));
-    const b64 = hashBundlePayload.replace(/-/g, "+").replace(/_/g, "/") + pad;
-    const raw = JSON.parse(atob(b64)) as Record<string, unknown>;
-    const rawRepos = Array.isArray(raw.repos) ? (raw.repos as Record<string, unknown>[]) : [];
-    const repos: RepoRecord[] = rawRepos.map((r) => ({
-      repoFingerprint: String(r.repoFingerprint ?? ""),
-      displayName: String(r.displayName ?? "local-repo"),
-      normalizedRemote: (r.normalizedRemote as string | null) ?? null,
-      primaryLanguage: String(r.primaryLanguage ?? "Unknown"),
-      languages: (r.languages as Record<string, number>) ?? {},
-      totalCommits: Number(r.totalCommits ?? 0),
-      sessionCount: Number(r.sessionCount ?? 1),
-      turnCount: Number(r.turnCount ?? 2),
-      correctionTurnCount: Number(r.correctionTurnCount ?? 1),
-      verifiedTestSessions: Number(r.verifiedTestSessions ?? 0),
-      agentsUsed: Array.isArray(r.agentsUsed) ? (r.agentsUsed as string[]) : ["claude-code"],
-      hasDockerfile: Boolean(r.hasDockerfile),
-      hasLockfile: Boolean(r.hasLockfile),
-      workRepoWarning: Boolean(r.workRepoWarning),
-      workRepoReason: (r.workRepoReason as string | null) ?? null,
-      estimatedValueMinUsd: Number(r.estimatedValueMinUsd ?? 120),
-      estimatedValueMaxUsd: Number(r.estimatedValueMaxUsd ?? 340),
-      accessStatus: r.workRepoWarning ? "excluded" : "pending",
-    }));
+    const pad =
+      encoded.length % 4 === 0 ? "" : "=".repeat(4 - (encoded.length % 4));
+    return readBundleSummary(
+      JSON.parse(atob(encoded.replace(/-/g, "+").replace(/_/g, "/") + pad)),
+    );
+  } catch {
+    return null;
+  }
+}
 
-    const red = (raw.redaction as Record<string, number>) ?? {};
+/** A project as the CLI sends it, or as older versions of the CLI and the demo kept it. */
+function readProject(raw: Record<string, unknown>): Project {
+  return {
+    id: String(raw.id ?? raw.repoFingerprint ?? ""),
+    name: String(raw.name ?? raw.displayName ?? "project"),
+    remote: ((raw.remote ?? raw.normalizedRemote) as string | null) ?? null,
+    onGitHub: Boolean(raw.onGitHub),
+    sessionCount: Number(raw.sessionCount ?? 0),
+    tokenCount: Number(raw.tokenCount ?? 0),
+    connected: Boolean(raw.connected),
+  };
+}
+
+/** The summary `surrender upload --local-preview` makes: counts and project names, never session text. */
+function readBundleSummary(
+  raw: Record<string, unknown>,
+): Partial<Listing> | null {
+  try {
+    const rows = raw.projects ?? raw.repos;
+    const projects = Array.isArray(rows)
+      ? (rows as Record<string, unknown>[]).map(readProject)
+      : [];
     return {
       id: String(raw.listingId ?? `lst_${Date.now().toString(36)}`),
-      bundleSha256: String(raw.bundleSha256 ?? "cli-local-bundle"),
-      bundleSizeBytes: Number(raw.sizeBytes ?? 142000),
       sessionCount: Number(raw.sessionCount ?? 0),
-      turnCount: Number(raw.turnCount ?? 0),
-      stepCount: Number(raw.stepCount ?? 0),
-      toolRunCount: Number(raw.toolRunCount ?? 0),
       agents: Array.isArray(raw.agents) ? (raw.agents as string[]) : [],
-      agentCounts: (raw.agentCounts as Record<string, number>) ?? {},
-      redaction: {
-        secretsRedacted: Number(red.secrets_redacted ?? 0),
-        emailsRedacted: Number(red.emails_redacted ?? 0),
-        pathsScrubbed: Number(red.paths_scrubbed ?? 0),
-      },
-      repos: repos.length > 0 ? repos : defaultMockRepos(),
+      projects,
     };
   } catch {
     return null;
   }
 }
 
-export class MockBackend implements PittariApi {
+export class MockBackend implements SurrenderApi {
+  private readonly githubApiUrl: string | null;
+  private readonly previewUrl: string | null;
+
+  /**
+   * `githubApiUrl` points at the local GitHub server (`make dev-github`). With it, repos are chosen
+   * on the real GitHub. Without it, a page of this app stands in for GitHub.
+   * `previewUrl` is where the dev server keeps what `surrender upload --local-preview` handed over.
+   */
+  constructor(githubApiUrl?: string, previewUrl?: string) {
+    this.githubApiUrl = githubApiUrl ? githubApiUrl.replace(/\/+$/, "") : null;
+    this.previewUrl = previewUrl ?? null;
+  }
+
+  /** What the CLI left with the dev server for this claim, if anything. */
+  private async handedOver(
+    claimToken: string,
+  ): Promise<Partial<Listing> | null> {
+    if (!this.previewUrl) return null;
+    try {
+      const res = await fetch(
+        `${this.previewUrl}/${encodeURIComponent(claimToken)}`,
+      );
+      return res.ok ? readBundleSummary(await res.json()) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async askGitHub<T>(path: string, body: unknown): Promise<T> {
+    let res: Response;
+    try {
+      res = await fetch(`${this.githubApiUrl}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw new LocalGitHubError(
+        "Can't reach Surrender AI's local server. Run `make dev-github`.",
+        0,
+      );
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new LocalGitHubError(
+        data.error ??
+          "GitHub didn't confirm the connection. Choose repos again.",
+        res.status,
+      );
+    }
+    return data;
+  }
+
+  /** What was kept for the signed-in account, to change in place. */
+  private keptGitHub(state: MockState): KeptGitHub {
+    state.githubAccounts ??= {};
+    return (state.githubAccounts[this.me(state).id] ??= {
+      authorization: null,
+      connections: {},
+    });
+  }
+
+  /**
+   * Mark connected exactly the repos picked in one GitHub account, matched by remote. An account
+   * with none of this upload's repos has nothing to add to it.
+   */
+  private applyGitHub(
+    state: MockState,
+    listing: Listing,
+    found: LocalGitHubConnection,
+  ): void {
+    const { installationId, accountLogin } = found;
+    this.keptGitHub(state).connections[installationId] = found.connection;
+    const login = accountLogin.toLowerCase();
+    if (!listing.projects.some((p) => githubOwner(p) === login)) return;
+    const picked = new Set(found.repositories);
+    connectAccount(listing, { installationId, accountLogin }, (p) =>
+      picked.has(p.remote?.toLowerCase() ?? ""),
+    );
+    withEstimate(listing);
+  }
+
+  /** The app was removed from an account, so none of the seller's uploads can use its repos. */
+  private dropGitHub(state: MockState, installationId: string): void {
+    delete this.keptGitHub(state).connections[installationId];
+    for (const listing of Object.values(state.listings)) {
+      if (listing.ownerId !== state.currentUserId) continue;
+      const gone = listing.github.filter(
+        (g) => g.installationId === installationId,
+      );
+      if (gone.length === 0) continue;
+      disconnectAccounts(listing, gone);
+      withEstimate(listing);
+    }
+  }
+
+  /**
+   * The listing, with the repos the seller has picked on GitHub by now marked connected: from any
+   * account that has the app, whether it was connected here, for another upload, or on GitHub alone.
+   */
+  private async syncGitHub(listingId: string): Promise<Listing> {
+    const before = this.loadState();
+    const kept = before.currentUserId
+      ? before.githubAccounts?.[before.currentUserId]
+      : undefined;
+    if (!this.githubApiUrl || !kept) return this.owned(before, listingId);
+
+    // A refusal means what was kept no longer works. Anything else, like the server being down, says nothing.
+    const refused = (err: unknown) =>
+      err instanceof LocalGitHubError &&
+      (err.status === 404 || err.status === 401);
+
+    let authorization = kept.authorization;
+    const found: LocalGitHubConnection[] = [];
+    const gone: string[] = [];
+    if (authorization) {
+      try {
+        const all = await this.askGitHub<LocalGitHubAccounts>(
+          "/v1/github/accounts",
+          { authorization },
+        );
+        authorization = all.authorization;
+        found.push(...all.connections);
+      } catch (err) {
+        if (refused(err)) authorization = null;
+      }
+    }
+    // Accounts that approval doesn't reach, such as those of a second GitHub user.
+    const others = Object.entries(kept.connections).filter(
+      ([id]) => !found.some((f) => f.installationId === id),
+    );
+    await Promise.all(
+      others.map(async ([installationId, connection]) => {
+        try {
+          found.push(
+            await this.askGitHub<LocalGitHubConnection>(
+              "/v1/github/installations/refresh",
+              { connection },
+            ),
+          );
+        } catch (err) {
+          if (refused(err)) gone.push(installationId);
+        }
+      }),
+    );
+
+    // Read again: something else may have been saved while GitHub was answering.
+    const state = this.loadState();
+    const listing = this.owned(state, listingId);
+    const now = this.keptGitHub(state);
+    if (now.authorization === kept.authorization)
+      now.authorization = authorization;
+    for (const id of gone) this.dropGitHub(state, id);
+    for (const account of found) this.applyGitHub(state, listing, account);
+    this.saveState(state);
+    return listing;
+  }
+
   private loadState(): MockState {
     try {
+      const old = localStorage.getItem(OLD_STATE_KEY);
+      if (old) {
+        localStorage.setItem(STATE_KEY, old);
+        localStorage.removeItem(OLD_STATE_KEY);
+      }
       const raw = localStorage.getItem(STATE_KEY);
-      if (raw) return JSON.parse(raw) as MockState;
+      if (raw) {
+        const state = JSON.parse(raw) as MockState;
+        // Saved demo data can predate a change to what a task holds, or to how the
+        // estimate is worked out.
+        for (const { user } of Object.values(state.users)) {
+          user.policiesAccepted ??= null;
+          user.tutorialCompletedAt ??= null;
+          user.quoteRequestedAt ??= null;
+        }
+        for (const listing of Object.values(state.listings)) {
+          const old = listing as Listing & SavedBefore;
+          // Agreements and the tutorial used to be kept on each upload.
+          const owner = old.ownerId ? state.users[old.ownerId]?.user : null;
+          if (owner) {
+            owner.policiesAccepted ??= old.policiesAccepted ?? null;
+            owner.tutorialCompletedAt ??= old.tutorialCompletedAt ?? null;
+          }
+          if (/^pending_/.test(old.status)) old.status = "pending_repos";
+          // Uploads used to keep repos only, with no row for sessions run in a plain folder.
+          if (!old.projects) {
+            old.projects = (old.repos ?? []).map(readProject);
+            const rest =
+              old.sessionCount -
+              old.projects.reduce((sum, p) => sum + p.sessionCount, 0);
+            if (rest > 0)
+              old.projects.push(
+                project(
+                  "p_other",
+                  "Older sessions without a repo",
+                  null,
+                  rest,
+                  0,
+                ),
+              );
+          }
+          if (old.tasks.some((t) => !t.languages || !t.filesChanged)) {
+            const rebuilt = generateTasksAndSamples(old);
+            for (const task of rebuilt.tasks)
+              delete (task as Partial<ExtractedTask>).listed;
+            old.tasks = rebuilt.tasks;
+            old.buyerSamples = rebuilt.samples;
+          }
+          // One switch used to list every task at once.
+          for (const task of old.tasks as Array<
+            ExtractedTask & SavedTaskBefore
+          >) {
+            task.listed ??= old.allowBuyerSamples ?? false;
+            task.projectId ??=
+              old.projects.find((p) => p.name === task.originalRepoName)?.id ??
+              "";
+            // An estimate used to be one figure.
+            task.estimate ??= taskEstimate(task.tokenCount);
+            delete task.originalRepoName;
+            delete task.estimatedValueUsd;
+          }
+          // A listing used to have one GitHub account at most.
+          if (!Array.isArray(old.github))
+            listing.github = old.github ? [old.github] : [];
+          // What was kept about them belonged to the listing.
+          const kept = state.githubConnections?.[listing.id];
+          if (kept && old.ownerId) {
+            state.githubAccounts ??= {};
+            const mine = (state.githubAccounts[old.ownerId] ??= {
+              authorization: null,
+              connections: {},
+            });
+            for (const { installationId: id } of listing.github) {
+              const value = typeof kept === "string" ? kept : kept[id];
+              if (value) mine.connections[id] ??= value;
+            }
+          }
+          delete old.policiesAccepted;
+          delete old.tutorialCompletedAt;
+          delete old.allowBuyerSamples;
+          delete old.repos;
+          delete old.estimatedValueUsd;
+          withEstimate(old);
+        }
+        delete state.githubConnections;
+        return state;
+      }
     } catch {
       // fall through
     }
@@ -492,58 +800,58 @@ export class MockBackend implements PittariApi {
     localStorage.setItem(STATE_KEY, JSON.stringify(state));
   }
 
-  private findListingByClaim(state: MockState, claimToken: string): Listing | undefined {
-    return Object.values(state.listings).find((l) => l.claimToken === claimToken);
+  private findListingByClaim(
+    state: MockState,
+    claimToken: string,
+  ): Listing | undefined {
+    return Object.values(state.listings).find(
+      (l) => l.claimToken === claimToken,
+    );
   }
 
-  private createListingForClaim(claimToken: string, hashBundlePayload?: string | null): Listing {
-    const hydrated = hashBundlePayload ? decodeHashBundle(hashBundlePayload) : null;
-    const repos = hydrated?.repos ?? defaultMockRepos();
-    const sessionCount = hydrated?.sessionCount ?? 54;
-    const id = hydrated?.id ?? `lst_${claimToken.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "demo01"}`;
-    const valuation = computeValuation(repos, sessionCount);
+  /** A listing the signed-in user owns. Anyone else gets "not found". */
+  private owned(state: MockState, listingId: string): Listing {
+    const listing = state.listings[listingId];
+    if (
+      !listing ||
+      !state.currentUserId ||
+      listing.ownerId !== state.currentUserId
+    ) {
+      throw new Error("Listing not found.");
+    }
+    return listing;
+  }
 
-    return {
+  private createListingForClaim(
+    claimToken: string,
+    summary: Partial<Listing> | null,
+  ): Listing {
+    const id =
+      summary?.id ??
+      `lst_${claimToken.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "demo01"}`;
+
+    return withEstimate({
       id,
       claimToken,
-      buyerSlug: `pittari-${id.slice(-6).toLowerCase()}`,
       ownerId: null,
       status: "unclaimed",
       createdAt: new Date().toISOString(),
-      bundleSha256: hydrated?.bundleSha256 ?? "9f4e81c3a2b7d05f",
-      bundleSizeBytes: hydrated?.bundleSizeBytes ?? 2_480_120,
-      sessionCount,
-      turnCount: hydrated?.turnCount ?? 358,
-      stepCount: hydrated?.stepCount ?? 2_940,
-      toolRunCount: hydrated?.toolRunCount ?? 186,
-      agents: hydrated?.agents?.length ? hydrated.agents : ["claude-code", "cursor", "antigravity", "codex", "grok"],
-      agentCounts:
-        hydrated?.agentCounts && Object.keys(hydrated.agentCounts).length
-          ? hydrated.agentCounts
-          : { "claude-code": 24, cursor: 14, antigravity: 8, codex: 5, grok: 3 },
-      redaction: hydrated?.redaction ?? {
-        secretsRedacted: 19,
-        emailsRedacted: 34,
-        pathsScrubbed: 412,
-      },
-      repos,
-      policiesAccepted: null,
-      tutorialCompletedAt: null,
-      valuation,
-      processingStages: [
-        { key: "ingest", label: "Verifying trace & git bundles", status: "queued", detail: "Waiting for repo approval" },
-        { key: "scrub", label: "Deep anonymization & PII scrubbing", status: "queued", detail: "Multi-pass redaction & aliasing" },
-        { key: "extract", label: "Extracting interactive RL tasks & rubrics", status: "queued", detail: "Distilling human steering turns" },
-        { key: "verify", label: "Building reproducible verifier harnesses", status: "queued", detail: "Mapping commits & test runs" },
-        { key: "samples", label: "Generating partial anonymized buyer samples", status: "queued", detail: "Capped, zero-PII preview cards" },
-      ],
-      processingEtaText: "Usually 1–3 business days",
-      notificationEmailSentAt: null,
+      sessionCount: summary?.sessionCount ?? 58,
+      agents: summary?.agents?.length
+        ? summary.agents
+        : ["claude-code", "cursor", "antigravity", "codex", "grok"],
+      projects: summary?.projects ?? defaultMockProjects(),
+      github: [],
+      tokenCount: 0,
+      estimate: { lowUsd: 0, highUsd: 0 },
+      processingStages: PROCESSING_STAGES.map((stage) => ({
+        ...stage,
+        status: "queued",
+      })),
+      processingEtaText: "",
       tasks: [],
       buyerSamples: [],
-      allowBuyerLink: false,
-      inquiries: [],
-    };
+    });
   }
 
   async getCurrentUser(): Promise<User | null> {
@@ -552,18 +860,27 @@ export class MockBackend implements PittariApi {
     return state.users[state.currentUserId]?.user ?? null;
   }
 
-  async register(input: { name: string; email: string; password: string }): Promise<User> {
+  async register(input: {
+    name: string;
+    email: string;
+    password: string;
+  }): Promise<User> {
     const state = this.loadState();
     const normalized = input.email.trim().toLowerCase();
-    const existing = Object.values(state.users).find((u) => u.user.email === normalized);
+    const existing = Object.values(state.users).find(
+      (u) => u.user.email === normalized,
+    );
     if (existing) {
-      throw new Error("An account with this email already exists. Please log in instead.");
+      throw new Error("Try signing in with this email.");
     }
     const user: User = {
       id: `usr_${Math.random().toString(36).slice(2, 10)}`,
       name: input.name.trim() || normalized.split("@")[0],
       email: normalized,
       createdAt: new Date().toISOString(),
+      policiesAccepted: null,
+      tutorialCompletedAt: null,
+      quoteRequestedAt: null,
     };
     state.users[user.id] = { user, password: input.password };
     state.currentUserId = user.id;
@@ -574,9 +891,15 @@ export class MockBackend implements PittariApi {
   async login(input: { email: string; password: string }): Promise<User> {
     const state = this.loadState();
     const normalized = input.email.trim().toLowerCase();
-    const match = Object.values(state.users).find((u) => u.user.email === normalized);
-    if (!match || match.password !== input.password) {
-      throw new Error("Invalid email or password.");
+    const match = Object.values(state.users).find(
+      (u) => u.user.email === normalized,
+    );
+    if (
+      !match ||
+      match.password === null ||
+      match.password !== input.password
+    ) {
+      throw new Error("Check your email and password, then try again.");
     }
     state.currentUserId = match.user.id;
     this.saveState(state);
@@ -589,11 +912,53 @@ export class MockBackend implements PittariApi {
     this.saveState(state);
   }
 
-  async getClaimListing(claimToken: string, hashBundlePayload?: string | null): Promise<Listing> {
+  /** The demo has no Google to visit, so it comes straight back as a made-up Google account. */
+  async getGoogleSignInUrl(): Promise<{ url: string }> {
+    return { url: `/auth/google/callback?code=${DEMO_GOOGLE_CODE}` };
+  }
+
+  async completeGoogleSignIn(result: {
+    code: string;
+    state: string | null;
+  }): Promise<User> {
+    if (result.code !== DEMO_GOOGLE_CODE)
+      throw new Error("Google didn't finish signing you in.");
+    const state = this.loadState();
+    let match = Object.values(state.users).find(
+      (u) => u.user.email === DEMO_GOOGLE_EMAIL,
+    );
+    if (!match) {
+      const user: User = {
+        id: `usr_${Math.random().toString(36).slice(2, 10)}`,
+        name: "Demo",
+        email: DEMO_GOOGLE_EMAIL,
+        createdAt: new Date().toISOString(),
+        policiesAccepted: null,
+        tutorialCompletedAt: null,
+        quoteRequestedAt: null,
+      };
+      // No password: this account can only be reached through Google.
+      match = state.users[user.id] = { user, password: null };
+    }
+    state.currentUserId = match.user.id;
+    this.saveState(state);
+    return match.user;
+  }
+
+  async getClaimListing(
+    claimToken: string,
+    bundleSummary?: string | null,
+  ): Promise<Listing> {
+    const known = this.findListingByClaim(this.loadState(), claimToken);
+    if (known) return known;
+    // A short link carries no summary: the CLI left it with the dev server instead.
+    const summary = bundleSummary
+      ? decodeBundleSummary(bundleSummary)
+      : await this.handedOver(claimToken);
     const state = this.loadState();
     let listing = this.findListingByClaim(state, claimToken);
     if (!listing) {
-      listing = this.createListingForClaim(claimToken, hashBundlePayload);
+      listing = this.createListingForClaim(claimToken, summary);
       state.listings[listing.id] = listing;
       this.saveState(state);
     }
@@ -602,23 +967,23 @@ export class MockBackend implements PittariApi {
 
   async attachClaimToCurrentUser(claimToken: string): Promise<Listing> {
     const state = this.loadState();
-    if (!state.currentUserId) throw new Error("Please sign in first.");
+    if (!state.currentUserId) throw new Error("Sign in first.");
     const listing = this.findListingByClaim(state, claimToken);
     if (!listing) throw new Error("Listing not found.");
-    listing.ownerId = state.currentUserId;
-    if (listing.status === "unclaimed") {
-      listing.status = "pending_policies";
+    if (listing.ownerId && listing.ownerId !== state.currentUserId) {
+      throw new Error("This upload already belongs to another account.");
     }
+    listing.ownerId = state.currentUserId;
+    if (listing.status === "unclaimed") listing.status = "pending_repos";
     this.saveState(state);
     return listing;
   }
 
   async getListing(listingId: string): Promise<Listing> {
     const state = this.loadState();
-    const listing = state.listings[listingId];
-    if (!listing || listing.status === "deleted") {
-      throw new Error("Listing not found or has been permanently deleted.");
-    }
+    const listing = this.owned(state, listingId);
+    if (listing.status === "pending_repos" || listing.status === "ready")
+      return this.syncGitHub(listingId);
     return listing;
   }
 
@@ -626,155 +991,156 @@ export class MockBackend implements PittariApi {
     const state = this.loadState();
     if (!state.currentUserId) return [];
     return Object.values(state.listings).filter(
-      (l) => l.ownerId === state.currentUserId && l.status !== "deleted",
+      (l) => l.ownerId === state.currentUserId,
     );
   }
 
+  /** The signed-in account's own record, to change in place. */
+  private me(state: MockState): User {
+    const found = state.currentUserId && state.users[state.currentUserId];
+    if (!found) throw new Error("Sign in first.");
+    return found.user;
+  }
+
+  private requireAgreements(state: MockState): void {
+    if (!this.me(state).policiesAccepted)
+      throw new Error("Accept the agreements first.");
+  }
+
+  async completeTutorial(): Promise<User> {
+    const state = this.loadState();
+    const user = this.me(state);
+    user.tutorialCompletedAt ??= new Date().toISOString();
+    this.saveState(state);
+    return user;
+  }
+
+  async requestQuote(input: QuoteRequest): Promise<User> {
+    const state = this.loadState();
+    const user = this.me(state);
+    if (
+      !input.fullName.trim() ||
+      !input.dataTypes.length ||
+      !input.industries.length
+    )
+      throw new Error("Answer every question.");
+    if (!user.quoteRequestedAt) {
+      state.quoteRequests ??= {};
+      state.quoteRequests[user.id] = input;
+      user.quoteRequestedAt = new Date().toISOString();
+      this.saveState(state);
+    }
+    return user;
+  }
+
   async acceptPolicies(
-    listingId: string,
     input: Omit<PolicyAcceptance, "acceptedAt">,
+  ): Promise<User> {
+    const state = this.loadState();
+    const user = this.me(state);
+    if (!input.ownershipAttestation)
+      throw new Error("Confirm you have the right to license this.");
+    user.policiesAccepted = { ...input, acceptedAt: new Date().toISOString() };
+    this.saveState(state);
+    return user;
+  }
+
+  async getGitHubInstallUrl(listingId: string): Promise<{ url: string }> {
+    const state = this.loadState();
+    this.requireAgreements(state);
+    this.owned(state, listingId);
+    if (this.githubApiUrl) {
+      return this.askGitHub<{ url: string }>(
+        `/v1/listings/${encodeURIComponent(listingId)}/github/install-url`,
+        { installed: !this.keptGitHub(state).authorization },
+      );
+    }
+    return { url: `${DEMO_GITHUB_PATH}/${encodeURIComponent(listingId)}` };
+  }
+
+  /** The seller came back from the real GitHub. The local server checks it with GitHub before anything is marked. */
+  private async completeRealGitHubInstall(
+    result: GitHubInstallResult,
   ): Promise<Listing> {
     const state = this.loadState();
-    const listing = state.listings[listingId];
-    if (!listing) throw new Error("Listing not found.");
-    if (!input.ownershipAttestation) {
-      throw new Error("Ownership attestation is required.");
+    if (!result.state || !result.code) {
+      // Repos were changed from GitHub's own settings, so there is no fresh proof: ask about the accounts already kept.
+      const mine = Object.values(state.listings).filter(
+        (l) => l.ownerId === state.currentUserId,
+      );
+      const known = this.keptGitHub(state).connections;
+      const listing =
+        known[result.installationId ?? ""] &&
+        (mine.find((l) => l.status === "pending_repos") ??
+          mine.find((l) =>
+            l.github.some((g) => g.installationId === result.installationId),
+          ));
+      if (!listing) throw new Error("Choose repos on GitHub again.");
+      return this.syncGitHub(listing.id);
     }
-    listing.policiesAccepted = {
-      ...input,
-      acceptedAt: new Date().toISOString(),
-    };
-    if (listing.status === "pending_policies" || listing.status === "unclaimed") {
-      listing.status = "pending_tutorial";
-    }
-    this.saveState(state);
+    const confirmed = await this.askGitHub<
+      LocalGitHubAccounts & { listingId: string }
+    >("/v1/github/installations", result);
+    const fresh = this.loadState();
+    const listing = this.owned(fresh, confirmed.listingId);
+    this.requireAgreements(fresh);
+    this.keptGitHub(fresh).authorization = confirmed.authorization;
+    for (const account of confirmed.connections)
+      this.applyGitHub(fresh, listing, account);
+    this.saveState(fresh);
     return listing;
   }
 
-  async completeTutorial(listingId: string): Promise<Listing> {
+  async completeGitHubInstall(result: GitHubInstallResult): Promise<Listing> {
+    if (this.githubApiUrl) return this.completeRealGitHubInstall(result);
     const state = this.loadState();
-    const listing = state.listings[listingId];
-    if (!listing) throw new Error("Listing not found.");
-    listing.tutorialCompletedAt = new Date().toISOString();
-    if (listing.status === "pending_tutorial") {
-      listing.status = "pending_repos";
-    }
+    // The mock's state is the listing id. The real API signs it and binds it to the user.
+    const listing = this.owned(state, result.state ?? "");
+    this.requireAgreements(state);
+
+    const [prefix, ...selected] = (result.installationId ?? "").split(".");
+    const owner = listing.projects
+      .filter((p) => selected.includes(p.id))
+      .map(githubOwner)[0];
+    if (prefix !== DEMO_INSTALLATION_PREFIX || !result.installationId || !owner)
+      throw new Error(
+        "GitHub didn't confirm the connection. Choose repos again.",
+      );
+
+    connectAccount(
+      listing,
+      { installationId: result.installationId, accountLogin: owner },
+      (p) => selected.includes(p.id),
+    );
+    withEstimate(listing);
     this.saveState(state);
     return listing;
-  }
-
-  async grantRepoAccess(
-    listingId: string,
-    repoFingerprint: string,
-    method: RepoAccessMethod,
-  ): Promise<Listing> {
-    const state = this.loadState();
-    const listing = state.listings[listingId];
-    if (!listing) throw new Error("Listing not found.");
-    if (!listing.policiesAccepted) throw new Error("Policies must be accepted before granting repo access.");
-
-    const repo = listing.repos.find((r) => r.repoFingerprint === repoFingerprint);
-    if (!repo) throw new Error("Repository not found.");
-    repo.accessMethod = method;
-    if (method === "github_oauth") {
-      repo.accessStatus = "connected";
-      repo.connectedAt = new Date().toISOString();
-    } else {
-      repo.accessStatus = "approved_awaiting_push";
-    }
-    listing.valuation = computeValuation(listing.repos, listing.sessionCount);
-    this.saveState(state);
-    return listing;
-  }
-
-  async completeCliRepoPush(listingId: string, repoFingerprint: string): Promise<Listing> {
-    const state = this.loadState();
-    const listing = state.listings[listingId];
-    if (!listing) throw new Error("Listing not found.");
-    const repo = listing.repos.find((r) => r.repoFingerprint === repoFingerprint);
-    if (!repo) throw new Error("Repository not found.");
-    repo.accessMethod = "cli_bundle";
-    repo.accessStatus = "connected";
-    repo.connectedAt = new Date().toISOString();
-    listing.valuation = computeValuation(listing.repos, listing.sessionCount);
-    this.saveState(state);
-    return listing;
-  }
-
-  async excludeRepo(listingId: string, repoFingerprint: string): Promise<Listing> {
-    const state = this.loadState();
-    const listing = state.listings[listingId];
-    if (!listing) throw new Error("Listing not found.");
-    const repo = listing.repos.find((r) => r.repoFingerprint === repoFingerprint);
-    if (!repo) throw new Error("Repository not found.");
-    repo.accessStatus = "excluded";
-    repo.accessMethod = undefined;
-    repo.connectedAt = undefined;
-    listing.valuation = computeValuation(listing.repos, listing.sessionCount);
-    this.saveState(state);
-    return listing;
-  }
-
-  async revokeRepoAccess(listingId: string, repoFingerprint: string): Promise<Listing> {
-    return this.excludeRepo(listingId, repoFingerprint);
   }
 
   async startProcessing(listingId: string): Promise<Listing> {
     const state = this.loadState();
-    const listing = state.listings[listingId];
-    if (!listing) throw new Error("Listing not found.");
-    if (!listing.policiesAccepted) throw new Error("Policies must be accepted first.");
-    const connected = listing.repos.filter((r) => r.accessStatus === "connected");
-    if (connected.length === 0) {
-      throw new Error("Please connect at least one repository before starting processing.");
-    }
-    listing.valuation = computeValuation(listing.repos, listing.sessionCount);
+    const listing = this.owned(state, listingId);
+    this.requireAgreements(state);
+    if (!listing.projects.some((p) => p.connected))
+      throw new Error("Connect at least 1 repo first.");
+    withEstimate(listing);
     listing.status = "processing";
-    listing.processingStages = [
-      {
-        key: "ingest",
-        label: "Trace & git bundle verification",
-        status: "completed",
-        detail: `${listing.sessionCount} traces + ${connected.length} verified repo bundle(s) received`,
-      },
-      {
-        key: "scrub",
-        label: "Deep anonymization & PII scrubbing",
-        status: "running",
-        detail: "Aliasing identifiers, stripping emails, secrets & commit author metadata",
-      },
-      {
-        key: "extract",
-        label: "Extracting interactive RL tasks & rubrics",
-        status: "queued",
-        detail: "Turning developer corrections into grading rubrics",
-      },
-      {
-        key: "verify",
-        label: "Synthesizing reproducible verifiers",
-        status: "queued",
-        detail: "Containerizing base commits and test commands",
-      },
-      {
-        key: "samples",
-        label: "Generating partial anonymized buyer samples",
-        status: "queued",
-        detail: "Building zero-PII preview cards for your review",
-      },
-    ];
+    listing.processingStages = PROCESSING_STAGES.map((stage, i) => ({
+      ...stage,
+      status: i === 0 ? "completed" : i === 1 ? "running" : "queued",
+    }));
     this.saveState(state);
     return listing;
   }
 
   async simulateProcessingComplete(listingId: string): Promise<Listing> {
     const state = this.loadState();
-    const listing = state.listings[listingId];
-    if (!listing) throw new Error("Listing not found.");
+    const listing = this.owned(state, listingId);
     const { tasks, samples } = generateTasksAndSamples(listing);
     listing.tasks = tasks;
     listing.buyerSamples = samples;
     listing.status = "ready";
-    listing.notificationEmailSentAt = new Date().toISOString();
+    withEstimate(listing);
     listing.processingStages = listing.processingStages.map((s) => ({
       ...s,
       status: "completed",
@@ -783,90 +1149,155 @@ export class MockBackend implements PittariApi {
     return listing;
   }
 
-  async setBuyerLinkPermission(listingId: string, allow: boolean): Promise<Listing> {
+  async setTaskListed(
+    listingId: string,
+    taskId: string,
+    listed: boolean,
+  ): Promise<Listing> {
     const state = this.loadState();
-    const listing = state.listings[listingId];
-    if (!listing) throw new Error("Listing not found.");
-    listing.allowBuyerLink = allow;
+    const listing = this.owned(state, listingId);
+    const task = listing.tasks.find((t) => t.id === taskId);
+    if (!task) throw new Error("That task doesn't exist.");
+    task.listed = listed;
     this.saveState(state);
     return listing;
   }
 
-  async deleteListingPermanently(
-    listingId: string,
-  ): Promise<{ deletedAt: string; receiptId: string }> {
-    const state = this.loadState();
-    delete state.listings[listingId];
-    this.saveState(state);
+  private receipt(): DeletionReceipt {
     return {
       deletedAt: new Date().toISOString(),
       receiptId: `del_${Math.random().toString(36).slice(2, 10)}`,
     };
   }
 
-  async getPublicBuyerListing(buyerSlug: string): Promise<PublicBuyerListing | null> {
-    const state = this.loadState();
-    const listing = Object.values(state.listings).find(
-      (l) => l.buyerSlug === buyerSlug && l.status === "ready" && l.allowBuyerLink,
-    );
-    if (!listing) return null;
-
-    const connected = listing.repos.filter((r) => r.accessStatus === "connected");
-    const difficultyBreakdown: Record<TaskDifficulty, number> = {
-      medium: 0,
-      hard: 0,
-      frontier: 0,
-    };
-    for (const t of listing.tasks) difficultyBreakdown[t.difficulty] += 1;
-
-    const avgGuidance =
-      listing.tasks.length > 0
-        ? Number(
-            (
-              listing.tasks.reduce((s, t) => s + t.humanGuidanceTurns, 0) / listing.tasks.length
-            ).toFixed(1),
-          )
-        : 0;
-
-    return {
-      buyerSlug: listing.buyerSlug,
-      contributorBadge: `Verified Contributor #${listing.id.slice(-4).toUpperCase()}`,
-      createdAt: listing.createdAt,
-      totalTasks: listing.tasks.length,
-      difficultyBreakdown,
-      languages: Array.from(new Set(listing.tasks.map((t) => t.primaryLanguage))),
-      agents: listing.agents,
-      avgHumanGuidanceTurns: avgGuidance,
-      verifierCoveragePct: 100,
-      totalCommitsIndexed: connected.reduce((s, r) => s + r.totalCommits, 0),
-      samples: listing.buyerSamples,
-      licenseHighlights: [
-        "Commercial post-training & RL evaluation license brokered directly by Pittari",
-        "All PII, credentials, original repository names, and author identities removed",
-        "Delivered with verified git commit snapshots, human-guidance rubrics, and test harnesses",
-        "Partial sample preview only — full dataset unlocked upon executed Pittari license agreement",
-      ],
-    };
+  private dropListing(state: MockState, listingId: string): void {
+    delete state.listings[listingId];
   }
 
-  async submitBuyerInquiry(
-    buyerSlug: string,
-    input: { organization: string; contactEmail: string; offerNote: string },
-  ): Promise<BuyerInquiry> {
+  async deleteProject(projectId: string): Promise<DeletionReceipt> {
     const state = this.loadState();
-    const listing = Object.values(state.listings).find(
-      (l) => l.buyerSlug === buyerSlug && l.allowBuyerLink,
+    const userId = this.me(state).id;
+    const mine = Object.values(state.listings).filter(
+      (l) => l.ownerId === userId,
     );
-    if (!listing) throw new Error("This buyer listing is unavailable.");
-    const inquiry: BuyerInquiry = {
-      id: `inq_${Math.random().toString(36).slice(2, 9)}`,
-      organization: input.organization.trim(),
-      contactEmail: input.contactEmail.trim(),
-      offerNote: input.offerNote.trim(),
-      createdAt: new Date().toISOString(),
-    };
-    listing.inquiries.unshift(inquiry);
+    const target = mine
+      .flatMap((l) => l.projects)
+      .find((p) => p.id === projectId);
+    if (!target) throw new Error("Project not found.");
+
+    const submissions = state.bountySubmissions?.[userId] ?? {};
+    for (const listing of mine) {
+      const gone = listing.projects.filter((p) => sameProject(p, target));
+      if (gone.length === 0) continue;
+      const ids = new Set(gone.map((p) => p.id));
+      const tasks = new Set(
+        listing.tasks.filter((t) => ids.has(t.projectId)).map((t) => t.id),
+      );
+      listing.projects = listing.projects.filter((p) => !ids.has(p.id));
+      listing.tasks = listing.tasks.filter((t) => !tasks.has(t.id));
+      listing.buyerSamples = listing.buyerSamples.filter(
+        (s) => !tasks.has(s.taskId),
+      );
+      listing.sessionCount -= gone.reduce((sum, p) => sum + p.sessionCount, 0);
+      for (const [bountyId, submission] of Object.entries(submissions))
+        if (tasks.has(submission.taskId)) delete submissions[bountyId];
+
+      if (listing.projects.length === 0) {
+        this.dropListing(state, listing.id);
+        continue;
+      }
+      // With nothing connected and nothing built, the next step is choosing repos again.
+      if (
+        listing.tasks.length === 0 &&
+        !listing.projects.some((p) => p.connected)
+      )
+        listing.status = "pending_repos";
+      withEstimate(listing);
+    }
     this.saveState(state);
-    return inquiry;
+    return this.receipt();
+  }
+
+  async deleteAccount(): Promise<DeletionReceipt> {
+    const state = this.loadState();
+    const userId = this.me(state).id;
+    for (const listing of Object.values(state.listings))
+      if (listing.ownerId === userId) this.dropListing(state, listing.id);
+    delete state.bountySubmissions?.[userId];
+    delete state.quoteRequests?.[userId];
+    delete state.githubAccounts?.[userId];
+    delete state.users[userId];
+    state.currentUserId = null;
+    this.saveState(state);
+    return this.receipt();
+  }
+
+  /** The bounty as the signed-in seller sees it: with their submission, while its task still exists. */
+  private bountyFor(state: MockState, spec: (typeof BOUNTIES)[number]): Bounty {
+    const mine = state.currentUserId
+      ? state.bountySubmissions?.[state.currentUserId]?.[spec.id]
+      : undefined;
+    const listing = mine && state.listings[mine.listingId];
+    const stillThere =
+      listing &&
+      listing.ownerId === state.currentUserId &&
+      listing.tasks.some((t) => t.id === mine.taskId);
+    return { ...spec, submission: mine && stillThere ? mine : null };
+  }
+
+  private bountySpec(bountyId: string): (typeof BOUNTIES)[number] {
+    const spec = BOUNTIES.find((b) => b.id === bountyId);
+    if (!spec) throw new Error("Bounty not found.");
+    return spec;
+  }
+
+  async listBounties(): Promise<Bounty[]> {
+    const state = this.loadState();
+    return BOUNTIES.map((spec) => this.bountyFor(state, spec));
+  }
+
+  async getBounty(bountyId: string): Promise<Bounty> {
+    return this.bountyFor(this.loadState(), this.bountySpec(bountyId));
+  }
+
+  async submitBountyTask(bountyId: string, taskId: string): Promise<Bounty> {
+    const spec = this.bountySpec(bountyId);
+    const state = this.loadState();
+    const userId = state.currentUserId;
+    if (!userId) throw new Error("Sign in to submit a task.");
+    // Only a task Surrender AI has built from the seller's own uploads can be submitted.
+    const listing = Object.values(state.listings).find(
+      (l) => l.ownerId === userId && l.tasks.some((t) => t.id === taskId),
+    );
+    const task = listing?.tasks.find((t) => t.id === taskId);
+    if (!listing || !task) throw new Error("Choose one of your tasks.");
+    const current = this.bountyFor(state, spec).submission;
+    if (current && current.status !== "in_review")
+      throw new Error("This submission has already been reviewed.");
+
+    state.bountySubmissions ??= {};
+    state.bountySubmissions[userId] ??= {};
+    state.bountySubmissions[userId][spec.id] = {
+      taskId,
+      listingId: listing.id,
+      taskTitle: task.title,
+      status: "in_review",
+      submittedAt: new Date().toISOString(),
+    };
+    this.saveState(state);
+    return this.bountyFor(state, spec);
+  }
+
+  async withdrawBountySubmission(bountyId: string): Promise<Bounty> {
+    const spec = this.bountySpec(bountyId);
+    const state = this.loadState();
+    const mine = state.currentUserId
+      ? state.bountySubmissions?.[state.currentUserId]
+      : undefined;
+    if (mine?.[spec.id] && mine[spec.id].status !== "in_review")
+      throw new Error("This submission has already been reviewed.");
+    if (mine) delete mine[spec.id];
+    this.saveState(state);
+    return this.bountyFor(state, spec);
   }
 }

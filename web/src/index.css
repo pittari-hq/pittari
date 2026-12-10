@@ -1,30 +1,60 @@
 @import "tailwindcss";
 
+@theme {
+  --color-ink: #0f1012;
+  --color-panel: #17181b;
+  --color-raise: #202226;
+  --color-line: #2b2d32;
+  --color-paper: #efede7;
+  --color-mute: #92949b;
+  --color-dim: #5f6168;
+  --color-fit: #9aa8ff;
+  --color-ok: #7fd1a0;
+  --color-warn: #e6b566;
+  --color-bad: #f08273;
+
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display:
+    "Bricolage Grotesque Variable", "Geist Variable", ui-sans-serif, sans-serif;
+  --font-mono:
+    "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 @layer base {
-  :root {
-    --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    --font-serif: "Newsreader", Georgia, serif;
-    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  html {
+    color-scheme: dark;
   }
 
   body {
+    background-color: var(--color-ink);
+    color: var(--color-paper);
     font-family: var(--font-sans);
-    background-color: #faf9f6;
-    color: #111318;
+    font-feature-settings: "ss01", "cv11";
+    -webkit-font-smoothing: antialiased;
   }
 
-  code,
-  pre,
-  .font-mono {
-    font-family: var(--font-mono);
+  ::selection {
+    background-color: color-mix(in srgb, var(--color-fit) 35%, transparent);
   }
 
-  .font-editorial {
-    font-family: var(--font-serif);
+  :focus-visible {
+    outline: 2px solid var(--color-fit);
+    outline-offset: 2px;
+  }
+
+  button:not(:disabled),
+  [role="switch"]:not(:disabled),
+  label[for],
+  summary {
+    cursor: pointer;
   }
 }
 
-.bg-dot-grid {
-  background-image: radial-gradient(rgba(17, 19, 24, 0.09) 1px, transparent 1px);
-  background-size: 20px 20px;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -1,0 +1,10 @@
+{
+  "id": "prt_0005c",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "messageID": "msg_0005",
+  "type": "patch",
+  "hash": "bbbb2222",
+  "files": [
+    "/work/demo/widget-service/api/src/client.py"
+  ]
+}

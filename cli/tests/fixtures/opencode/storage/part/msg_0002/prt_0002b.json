@@ -1,0 +1,11 @@
+{
+  "id": "prt_0002b",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "messageID": "msg_0002",
+  "type": "reasoning",
+  "text": "Read the client module first.",
+  "time": {
+    "start": 1762076102100,
+    "end": 1762076102300
+  }
+}

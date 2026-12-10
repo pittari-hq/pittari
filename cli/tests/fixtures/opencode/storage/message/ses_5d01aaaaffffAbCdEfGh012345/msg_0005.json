@@ -1,0 +1,29 @@
+{
+  "id": "msg_0005",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "role": "assistant",
+  "time": {
+    "created": 1762076131000,
+    "completed": 1762076135000
+  },
+  "parentID": "msg_0004",
+  "modelID": "claude-sonnet-4-5",
+  "providerID": "anthropic",
+  "mode": "build",
+  "agent": "build",
+  "path": {
+    "cwd": "/work/demo/widget-service/api",
+    "root": "/work/demo/widget-service"
+  },
+  "cost": 0.01,
+  "tokens": {
+    "input": 1500,
+    "output": 60,
+    "reasoning": 0,
+    "cache": {
+      "read": 900,
+      "write": 0
+    }
+  },
+  "finish": "stop"
+}

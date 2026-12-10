@@ -1,0 +1,9 @@
+{
+  "id": "prt_0001c",
+  "sessionID": "ses_5d01aaaaffffAbCdEfGh012345",
+  "messageID": "msg_0001",
+  "type": "file",
+  "mime": "text/plain",
+  "filename": "client.py",
+  "url": "file:///work/demo/widget-service/api/src/client.py"
+}
