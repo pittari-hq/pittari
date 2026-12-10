@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.24"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
@@ -7,7 +7,8 @@ name = "surrender"
 version = "0.1.0"
 description = "Find the AI coding sessions on your computer and upload them to Surrender AI."
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "pyarrow>=15.0",
@@ -27,11 +28,17 @@ keywords = [
     "grok",
 ]
 
+[project.urls]
+Homepage = "https://surrender.ai"
+
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
 surrender = "surrender.cli:main"
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "README.md", "LICENSE"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/surrender"]
