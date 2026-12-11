@@ -1,16 +1,24 @@
 # surrender.AI server
 
-This server handles uploads from the `surrender` CLI. It's public so you can check what happens to yours. It runs on AWS Lambda behind API Gateway and uses one S3 bucket and one DynamoDB table.
+This server handles accounts for the web app and uploads from the `surrender` CLI. It's public so you can check what happens to your data. It runs on AWS Lambda behind API Gateway and uses one S3 bucket and one DynamoDB table.
 
 ## What happens to an upload
 
 1. The CLI sends the bundle's size, checksum and manifest to the server. The manifest includes counts, repo names, folder names and repo remote URLs.
 2. The server returns temporary, presigned S3 URLs. The CLI uses them to send the bundle, which holds your session text, straight to the private bucket.
 3. Once every part has arrived, the server marks the upload complete and the CLI prints your link.
+4. The first account to continue from that link owns the upload, and no other account can claim it. After that, the link shows only counts.
+
+## How sign-in works
+
+- **Password:** the server stores a salted scrypt hash of it. It doesn't verify your email address yet.
+- **Google:** the server asks Google for your email address and account ID. If that email already has a password account and Google hosts the mailbox, the account switches to Google: the password stops working and every session ends.
+- **Staying signed in:** your browser holds a random token for up to 30 days, and the server stores only its hash. Signing out ends it on the server too.
+- **Limits:** 30 sign-in or sign-up tries every 15 minutes per IP address (per /64 for IPv6), and 50 every hour per email address.
 
 ## What the server can do with it
 
-Its role in [`template.yaml`](template.yaml) can write S3 objects, add or remove their tags, and list the parts of an unfinished upload. It can't read or delete objects, or list what's in the bucket. It can also read and write single DynamoDB records and write logs.
+Its role in [`template.yaml`](template.yaml) can write S3 objects, add or remove their tags, and list the parts of an unfinished upload. It can't read or delete objects, or list what's in the bucket. It can also read and write single DynamoDB records, write logs and, when Google sign-in is on, read its client secret.
 
 Downloading a bundle takes separate read access in surrender.AI's AWS account.
 
@@ -19,12 +27,16 @@ Downloading a bundle takes separate read access in surrender.AI's AWS account.
 | What | Where | How long |
 | :--- | :--- | :--- |
 | Bundle and manifest of a finished upload | S3, encrypted, no public access | Until deleted |
-| Size, checksum, status and token hashes of a finished upload | DynamoDB | Until deleted |
+| Size, checksum, status, dates, CLI version and token hashes of a finished upload, plus its session and token counts, coding agents, project names and repo remote URLs | DynamoDB | Until deleted |
+| Your email address, name, password hash or Google account ID, sign-up date, which uploads are yours, and when you finished the tutorial and accepted each version of the agreements | DynamoDB | Until deleted |
+| A hash of your sign-in token | DynamoDB | 30 days, or until you sign out |
+| One-time codes for a Google sign-in in progress | DynamoDB | 10 minutes |
+| Hashes of your IP address and email address, each with a count of sign-in tries | DynamoDB | Up to 1 hour |
 | An unfinished upload | S3 and DynamoDB | 8 days |
 | A SHA-256 hash of your IP address and the date, with that day's upload total | DynamoDB | 2 days |
-| Upload IDs, sizes, CLI versions and error types | CloudWatch logs | 30 days |
+| Upload and account IDs, sizes, CLI versions, whether you signed up with Google, and error types | CloudWatch logs | 30 days |
 
-AWS can take up to 2 more days to delete an expired item. DynamoDB backups hold deleted records for up to 7 days after that.
+AWS usually deletes expired items within a few days. DynamoDB backups hold deleted records for up to 7 days after that.
 
 Turning uploads into tasks isn't part of this server.
 
@@ -33,7 +45,9 @@ Turning uploads into tasks isn't part of this server.
 | File | What it does |
 | :--- | :--- |
 | [`src/uploads.ts`](src/uploads.ts) | The upload API's rules |
-| [`src/storage.ts`](src/storage.ts) | Calls to S3 and DynamoDB |
+| [`src/accounts.ts`](src/accounts.ts) | The rules for accounts and claiming uploads |
+| [`src/passwords.ts`](src/passwords.ts), [`src/google.ts`](src/google.ts) | Checking a password, and signing in with Google |
+| [`src/storage.ts`](src/storage.ts), [`src/accountStorage.ts`](src/accountStorage.ts) | Calls to S3 and DynamoDB |
 | [`src/lambda.ts`](src/lambda.ts) | The entry point on AWS |
 | [`template.yaml`](template.yaml) | The server's AWS resources and permissions |
 | `src/main.ts`, `src/server.ts`, `src/github.ts` | Local code for choosing GitHub repos |
@@ -46,7 +60,7 @@ You need Node 22.18 or later and the AWS CLI, signed in. From the repo root:
 make deploy-server
 ```
 
-The command shows the AWS account and region and asks you to confirm. It prints the API URL when it's done. Use that URL when you run the CLI:
+The command shows the AWS account and region and asks you to confirm. It prints the API URL when it's done. Build the web app with `VITE_API_BASE_URL` set to it, and use it when you run the CLI:
 
 ```bash
 SURRENDER_API_URL=https://your-api-address surrender
@@ -59,6 +73,23 @@ make deploy-server ARGS="ApiDomain=api.example.com CertificateArn=arn:aws:acm:..
 ```
 
 Anyone can start an upload without an account. The limits are 5 GB per upload, 20 GB a day per IP address (per /64 for IPv6) and 200 GB a day overall. You can change them in `template.yaml`.
+
+### Turn on Google sign-in
+
+Without this, people sign in with an email and password.
+
+1. In Google Cloud, create an OAuth client for a web application. Set its redirect URI to your `WebUrl` followed by `/auth/google/callback`.
+2. Save the client secret in the region you deploy to. This reads it without showing it:
+
+   ```bash
+   printf 'Client secret: ' && IFS= read -rs SECRET && printf '%s' "$SECRET" | aws ssm put-parameter --name /surrender/google-client-secret --type SecureString --value file:///dev/stdin; unset SECRET
+   ```
+
+3. Deploy with the client ID and your web app's address, with no slash at the end:
+
+   ```bash
+   make deploy-server ARGS="GoogleClientId=YOUR_CLIENT_ID WebUrl=https://app.example.com"
+   ```
 
 ### Open an upload
 

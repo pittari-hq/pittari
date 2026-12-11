@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the upload server and puts it on AWS, or updates it. Needs the AWS CLI, signed in.
+# Builds the server and puts it on AWS, or updates it. Needs the AWS CLI, signed in.
 #   ./deploy.sh
 #   ./deploy.sh ApiDomain=api.surrender.ai CertificateArn=arn:aws:acm:...
 # Settings you don't pass keep their current value.

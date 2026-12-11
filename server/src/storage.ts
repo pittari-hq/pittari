@@ -11,8 +11,9 @@ import {
   S3Client,
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
-import { DynamoDBDocumentClient, GetCommand, PutCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, GetCommand, PutCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { claimKey } from "./accountStorage.ts";
 import { type Storage, type StoredPart, UPLOAD_TTL_MS, type UploadRecord } from "./uploads.ts";
 
 /** The CLI asks for a new address when one runs out, so this only has to outlast a slow batch. */
@@ -137,16 +138,24 @@ export function awsStorage(options: AwsStorageOptions): Storage {
       );
     },
 
-    async markComplete(uploadId, at) {
-      await s3.send(new DeleteObjectTaggingCommand({ Bucket, Key: manifestKey(uploadId) }));
+    async markComplete(record, at) {
+      await s3.send(new DeleteObjectTaggingCommand({ Bucket, Key: manifestKey(record.id) }));
       await db.send(
-        new UpdateCommand({
-          TableName,
-          Key: { id: uploadId },
-          UpdateExpression: "SET #status = :complete, completedAt = :at REMOVE expiresAt",
-          ConditionExpression: "attribute_exists(id)",
-          ExpressionAttributeNames: { "#status": "status" },
-          ExpressionAttributeValues: { ":complete": "complete", ":at": at.toISOString() },
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName,
+                Key: { id: record.id },
+                UpdateExpression: "SET #status = :complete, completedAt = :at REMOVE expiresAt",
+                ConditionExpression: "attribute_exists(id)",
+                ExpressionAttributeNames: { "#status": "status" },
+                ExpressionAttributeValues: { ":complete": "complete", ":at": at.toISOString() },
+              },
+            },
+            // What the claim link looks up. It only exists once the upload is whole.
+            { Put: { TableName, Item: { id: claimKey(record.claimTokenHash), uploadId: record.id } } },
+          ],
         }),
       );
     },

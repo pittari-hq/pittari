@@ -10,6 +10,8 @@ import type {
 } from "./types";
 
 const TOKEN_STORAGE_KEY = "surrender_aws_access_token";
+/** The Google sign-in this tab started. One started anywhere else is refused when it comes back. */
+const GOOGLE_STATE_KEY = "surrender_google_state";
 
 export class AwsHttpBackend implements SurrenderApi {
   private baseUrl: string;
@@ -89,19 +91,31 @@ export class AwsHttpBackend implements SurrenderApi {
   }
 
   async logout(): Promise<void> {
+    // Signs out on the server too. Offline, this browser still forgets the session.
+    await this.request("/v1/auth/logout", { method: "POST" }).catch(() => {});
     this.setToken(null);
   }
 
   async getGoogleSignInUrl(): Promise<{ url: string }> {
-    return this.request<{ url: string }>("/v1/auth/google/url", {
+    const { url } = await this.request<{ url: string }>("/v1/auth/google/url", {
       method: "POST",
     });
+    sessionStorage.setItem(
+      GOOGLE_STATE_KEY,
+      new URL(url).searchParams.get("state") ?? "",
+    );
+    return { url };
   }
 
   async completeGoogleSignIn(result: {
     code: string;
     state: string | null;
   }): Promise<User> {
+    const started = sessionStorage.getItem(GOOGLE_STATE_KEY);
+    sessionStorage.removeItem(GOOGLE_STATE_KEY);
+    // Otherwise a link could quietly sign someone in to another person's account.
+    if (!started || started !== result.state)
+      throw new Error("This sign-in started somewhere else.");
     const data = await this.request<{ user: User; accessToken: string }>(
       "/v1/auth/google",
       {

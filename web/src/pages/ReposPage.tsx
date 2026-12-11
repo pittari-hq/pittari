@@ -87,12 +87,15 @@ export function ReposPage() {
         connecting={none}
       />
 
-      <div className="mt-6 flex items-baseline justify-between border-t border-line pt-4">
-        <span className="text-[13px] text-paper">Estimated earnings</span>
-        <span className="whitespace-nowrap font-display text-xl font-semibold tabular-nums">
-          {formatUsdRange(listing.estimate)}
-        </span>
-      </div>
+      {/* A new upload has no estimate until surrender.AI has made one. */}
+      {listing.estimate.highUsd > 0 && (
+        <div className="mt-6 flex items-baseline justify-between border-t border-line pt-4">
+          <span className="text-[13px] text-paper">Estimated earnings</span>
+          <span className="whitespace-nowrap font-display text-xl font-semibold tabular-nums">
+            {formatUsdRange(listing.estimate)}
+          </span>
+        </div>
+      )}
 
       <div className="mt-6 space-y-3">
         <ErrorText>{error}</ErrorText>

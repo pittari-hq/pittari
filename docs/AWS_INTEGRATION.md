@@ -1,6 +1,6 @@
 # API contract
 
-The hosted server in [`server/`](../server) implements [Upload (CLI)](#upload-cli). The other sections aren't built yet, apart from the GitHub App client. This page is the contract the CLI ([`cli/src/surrender/client.py`](../cli/src/surrender/client.py)) and the web app ([`web/src/api/awsHttpBackend.ts`](../web/src/api/awsHttpBackend.ts)) are written against. The types are in [`web/src/api/types.ts`](../web/src/api/types.ts).
+The hosted server in [`server/`](../server) implements [Upload (CLI)](#upload-cli) and [Accounts and claiming](#accounts-and-claiming-web), except quote requests, and the two `GET` calls in [Listing](#listing-web). The rest isn't built yet, apart from the GitHub App client. This page is the contract the CLI ([`cli/src/surrender/client.py`](../cli/src/surrender/client.py)) and the web app ([`web/src/api/awsHttpBackend.ts`](../web/src/api/awsHttpBackend.ts)) are written against. The types are in [`web/src/api/types.ts`](../web/src/api/types.ts).
 
 Scope: the seller side, from upload to a ready listing. There is no buyer-facing API. Buyers never reach a seller, or a listing, through this API.
 
@@ -54,7 +54,7 @@ Starts an upload and creates an unclaimed listing. No account is needed.
 }
 ```
 
-`uploadToken` authorizes only this upload. `claimUrl` is the link the CLI prints when the upload finishes, so it must open the web app (`app.surrender.ai`). `claimToken` must be unguessable: whoever opens `claimUrl` first and signs in owns the listing. An upload over the size limit gets HTTP 413, and one over the daily limit gets 429.
+`uploadToken` authorizes only this upload. `claimUrl` is the link the CLI prints when the upload finishes, so it must open the web app (`app.surrender.ai`). `claimToken` must be unguessable: the first account to continue from `claimUrl` owns the listing. An upload over the size limit gets HTTP 413, and one over the daily limit gets 429.
 
 ### `POST /v1/uploads/{uploadId}/parts`
 
@@ -100,17 +100,20 @@ Completes the multipart upload once every part is there with the right length an
 
 ## Accounts and claiming (web)
 
+Calls about an account carry `Authorization: Bearer <accessToken>` and get HTTP 401 once it ends, after 30 days or a sign-out. Too many sign-in tries get 429.
+
 | Endpoint | Method | Notes |
 | :--- | :--- | :--- |
 | `/v1/auth/register` | `POST` | `{ name, email, password }` → `{ user, accessToken }` |
 | `/v1/auth/login` | `POST` | `{ email, password }` → `{ user, accessToken }` |
-| `/v1/auth/google/url` | `POST` | → `{ url }`: Google's consent screen, with a signed, short-lived `state`. Redirect URI: `https://app.surrender.ai/auth/google/callback`. Ask for the `openid` and `email` scopes only. |
-| `/v1/auth/google` | `POST` | `{ code, state }` → `{ user, accessToken }`. Verify `state`, exchange `code` with Google, and sign in the account with that verified email, creating it the first time. |
+| `/v1/auth/google/url` | `POST` | → `{ url }`: Google's consent screen, with a `state` that works once and lasts 10 minutes. The web app remembers it and refuses any other on the way back. Redirect URI: `https://app.surrender.ai/auth/google/callback`. Ask for the `openid` and `email` scopes only. |
+| `/v1/auth/google` | `POST` | `{ code, state }` → `{ user, accessToken }`. Sign in the account with that Google account ID, creating it the first time. If the email already has a password account, it switches to Google only when Google runs the mailbox (Gmail or Workspace): the password and old sessions stop working. Otherwise 409. |
+| `/v1/auth/logout` | `POST` | Ends this session. |
 | `/v1/auth/me` | `GET` | Current user: `{ id, email, name, createdAt, policiesAccepted, tutorialCompletedAt, quoteRequestedAt }` |
 | `/v1/account/tutorial/complete` | `POST` | The seller finished or skipped "how it works". → the user, with `tutorialCompletedAt` set. |
 | `/v1/account/quote-request` | `POST` | Someone whose data isn't code asks for a custom quote. `{ fullName, datasetSize, dataTypes, industries, primaryLanguage, canLicense }` → the user, with `quoteRequestedAt` set. The choices are the strings in [`web/src/data/quoteRequest.ts`](../web/src/data/quoteRequest.ts). Reject an empty name, and an empty `dataTypes` or `industries`. Store it and notify surrender.AI's team, who reply to the account's email. Once per account: a second call changes nothing. Delete it with the account. |
 | `/v1/account/policies/accept` | `POST` | `{ usageAgreementVersion, privacyPolicyVersion, sellerLicensingVersion, ownershipAttestation }` → the user, with `policiesAccepted` set. Store the versions, the time and the user. Return `policiesAccepted: null` again when a version changes. Required before GitHub can be connected. |
-| `/v1/claim/{claimToken}` | `GET` | Listing summary for the claim page: counts and projects from the manifest. No session text. |
+| `/v1/claim/{claimToken}` | `GET` | Listing summary for the claim page: counts and projects from the manifest. No session text. 404 until the upload is complete. Once claimed, project names, remotes and the owner are left out. |
 | `/v1/claim/{claimToken}/attach` | `POST` | Attach the listing to the signed-in user. Fails if another account already has. |
 
 ## Listing (web)
@@ -119,7 +122,7 @@ Every endpoint returns the full `Listing`.
 
 | Endpoint | Method | Notes |
 | :--- | :--- | :--- |
-| `/v1/listings` | `GET` | The caller's listings |
+| `/v1/listings` | `GET` | The caller's listings. `claimToken` is empty, since only its hash is kept. |
 | `/v1/listings/{id}` | `GET` | One listing |
 | `/v1/listings/{id}/github/install-url` | `POST` | → `{ url }`. See below. |
 | `/v1/github/installations` | `POST` | Finish the round trip from GitHub. See below. |
@@ -156,7 +159,7 @@ Work for a bounty reaches surrender.AI the same way as any other task: sessions 
 
 ### Estimate
 
-The backend sets `estimate`, always a range: `{ lowUsd, highUsd }`. Responses carry those two amounts only, and nothing that went into them. Keep the low end conservative: a seller should be surprised by a higher sale, not a lower one.
+The backend sets `estimate`, always a range: `{ lowUsd, highUsd }`. Responses carry those two amounts only, and nothing that went into them. It is 0 to 0 until there is one, and the web app then shows no figure. Keep the low end conservative: a seller should be surprised by a higher sale, not a lower one.
 
 Prices belong to tasks. A task's `estimate` is what it may sell for. A listing's is what the seller may earn, after surrender.AI's 20%: the initial quote until its tasks are built, then a range based on those tasks, which is 0 to 0 when none were built. Its low end also allows for tasks that never sell, so it is lower than the sum of the tasks' low ends. Projects have no price. `listing.tokenCount` counts tokens in the listing's sessions: those of connected projects, or of every project with a GitHub remote before one is connected.
 

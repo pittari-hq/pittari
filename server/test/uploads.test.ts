@@ -4,13 +4,13 @@ import { S3Client } from "@aws-sdk/client-s3";
 import { awsStorage, S3_DEFAULTS } from "../src/storage.ts";
 import {
   createUploadApi,
-  networkOf,
   PART_SIZE_BYTES,
   type Storage,
   type StoredPart,
   UPLOAD_TTL_MS,
   type UploadRecord,
 } from "../src/uploads.ts";
+import { networkOf } from "../src/http.ts";
 
 const SHA = "a".repeat(64);
 const SIZE = PART_SIZE_BYTES * 2 + 100; // three parts, the last one short
@@ -32,7 +32,7 @@ function memory(limit = Infinity) {
     createRecord: async (r) => void records.set(r.id, r),
     getRecord: async (id) => records.get(id) ?? null,
     markJoining: async (id) => void records.set(id, { ...records.get(id)!, status: "completing" }),
-    async markComplete(id, at) {
+    async markComplete({ id }, at) {
       if (state.failComplete) throw new Error("DynamoDB is down");
       records.set(id, { ...records.get(id)!, status: "complete", completedAt: at.toISOString() });
     },
@@ -61,7 +61,7 @@ function setup(options: { limit?: number; maxUploadBytes?: number } = {}) {
       body: body === undefined ? undefined : JSON.stringify(body),
       authorization: token ? `Bearer ${token}` : undefined,
       ip: "203.0.113.7",
-    });
+    }) as Promise<{ status: number; body: Record<string, any> }>;
   const start = (over: object = {}) =>
     call("POST", "/v1/uploads", {
       bundleSha256: SHA,
@@ -291,4 +291,34 @@ test("reads every page of parts, then stops", async () => {
   const parts = await storage.listParts({ id: "upl_1", s3UploadId: "x" } as UploadRecord);
   assert.deepEqual(parts?.map((p) => p.partNumber), [1, 2]);
   assert.deepEqual(markers, [undefined, "1"]);
+});
+
+test("keeps only a checked summary of the manifest for the claim page", async () => {
+  const { start, records } = setup();
+  await start({
+    manifest: {
+      sessionCount: 3,
+      agents: ["codex", 7],
+      secret: "not kept",
+      projects: [
+        { id: "a", name: "widgets", remote: "github.com/Acme/Widgets", onGitHub: true, sessionCount: 2, tokenCount: 90, path: "/Users/x" },
+        { id: "b", name: "notes", remote: null, onGitHub: true, sessionCount: -1, tokenCount: "9" },
+      ],
+    },
+  });
+  await start({ manifest: { projects: [{ id: "other", name: "w", remote: "github.com/acme/widgets", onGitHub: true }] } });
+  const [first, second] = [...records.values()].map((r) => r.summary);
+  assert.deepEqual(first.agents, ["codex"]);
+  assert.deepEqual(first.projects[1], {
+    id: "b", name: "notes", remote: null, onGitHub: false, sessionCount: 0, tokenCount: 0,
+  });
+  assert.doesNotMatch(JSON.stringify(first), /not kept|Users/);
+  // The same repo is the same project, whatever id the CLI gave it.
+  assert.equal(first.projects[0].id, second.projects[0].id);
+});
+
+test("refuses a summary too big to keep", async () => {
+  const { start } = setup();
+  const projects = Array.from({ length: 4000 }, (_, i) => ({ id: `p${i}`, name: "x".repeat(60) }));
+  assert.equal((await start({ manifest: { projects } })).status, 413);
 });

@@ -17,7 +17,7 @@ help:
 	@echo "  make test-web     Run Web unit tests and TypeScript typecheck"
 	@echo "  make test-server  Run server tests and TypeScript typecheck"
 	@echo "  make build-web    Build production web assets"
-	@echo "  make deploy-server  Put the upload server on AWS, or update it"
+	@echo "  make deploy-server  Put the server on AWS, or update it"
 	@echo "  make clean        Remove local build artifacts"
 
 setup: setup-cli setup-web setup-server

@@ -1,15 +1,15 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
-  The surrender.AI upload server. The CLI asks the API for addresses to send a bundle to, then
-  sends it straight to a private S3 bucket. This is everything that runs: one API, one function,
-  one bucket and one table.
+  The surrender.AI server: accounts, and uploads from the CLI, which go straight to a private S3
+  bucket. This is everything that runs: one API, one function, one bucket and one table.
 
 Parameters:
   WebUrl:
     Type: String
     Default: https://app.surrender.ai
-    Description: Where claim links open.
+    AllowedPattern: "https?://[^/]+"
+    Description: The web app, with no slash at the end. Claim links open here, and only its pages can call the API from a browser.
   MaxUploadBytes:
     Type: Number
     Default: 5368709120
@@ -22,6 +22,15 @@ Parameters:
     Type: Number
     Default: 214748364800
     Description: The most everyone together can upload in a day (200 GB). Anyone can start an upload, so this caps the storage bill.
+  GoogleClientId:
+    Type: String
+    Default: ""
+    Description: The Google OAuth client for "Continue with Google". Empty turns it off.
+  GoogleSecretParameter:
+    Type: String
+    Default: /surrender/google-client-secret
+    AllowedPattern: "/.+"
+    Description: The name of the SecureString in Parameter Store that holds that client's secret.
   ApiDomain:
     Type: String
     Default: ""
@@ -32,6 +41,7 @@ Parameters:
     Description: A certificate for ApiDomain, from AWS Certificate Manager in this region.
 
 Conditions:
+  HasGoogle: !Not [!Equals [!Ref GoogleClientId, ""]]
   HasDomain: !And
     - !Not [!Equals [!Ref ApiDomain, ""]]
     - !Not [!Equals [!Ref CertificateArn, ""]]
@@ -85,7 +95,8 @@ Resources:
               Bool:
                 aws:SecureTransport: "false"
 
-  # One record per upload: its size, checksum, status and hashes of its tokens. No session text.
+  # Uploads (size, checksum, status, counts, project names) and accounts. No session text, and
+  # passwords and tokens only as hashes.
   Records:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
@@ -110,18 +121,24 @@ Resources:
     Type: AWS::Serverless::HttpApi
     Properties:
       DefaultRouteSettings:
-        ThrottlingRateLimit: 20
-        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 50
+        ThrottlingBurstLimit: 100
+      CorsConfiguration:
+        AllowOrigins: [!Ref WebUrl]
+        AllowMethods: [GET, POST]
+        AllowHeaders: [authorization, content-type]
+        MaxAge: 3600
 
   Function:
     Type: AWS::Serverless::Function
     Properties:
-      Description: Starts, resumes and finishes uploads. Never handles a bundle's contents.
+      Description: Handles accounts, and starts and finishes uploads. Never handles a bundle's contents.
       CodeUri: dist
       Handler: lambda.handler
       Runtime: nodejs24.x
       Architectures: [arm64]
-      MemorySize: 512
+      # Checking a password takes 128 MB and a moment of CPU, and more memory comes with more CPU.
+      MemorySize: 1024
       Timeout: 29
       Role: !GetAtt FunctionRole.Arn
       LoggingConfig:
@@ -134,6 +151,8 @@ Resources:
           MAX_UPLOAD_BYTES: !Ref MaxUploadBytes
           DAILY_BYTES_PER_NETWORK: !Ref DailyBytesPerNetwork
           DAILY_BYTES_TOTAL: !Ref DailyBytesTotal
+          GOOGLE_CLIENT_ID: !Ref GoogleClientId
+          GOOGLE_SECRET_PARAMETER: !Ref GoogleSecretParameter
       Events:
         Health:
           Type: HttpApi
@@ -150,9 +169,30 @@ Resources:
         Complete:
           Type: HttpApi
           Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/uploads/{id}/complete" }
+        Me:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/auth/me" }
+        SignIn:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/auth/{proxy+}" }
+        Account:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/account/{proxy+}" }
+        Claim:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/claim/{token}" }
+        Attach:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/claim/{token}/attach" }
+        Listings:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/listings" }
+        Listing:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/listings/{id}" }
 
   # The server can add uploads but can't read, list or delete them: there is no s3:GetObject,
-  # s3:ListBucket or s3:DeleteObject here. Keep it that way.
+  # s3:ListBucket or s3:DeleteObject here. Keep it that way. It can't list the table either.
   FunctionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -163,7 +203,7 @@ Resources:
             Principal: { Service: lambda.amazonaws.com }
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: uploads
+        - PolicyName: server
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
@@ -180,8 +220,14 @@ Resources:
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt Logs.Arn
+              - !If
+                - HasGoogle
+                - Effect: Allow
+                  Action: ssm:GetParameter
+                  Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GoogleSecretParameter}"
+                - !Ref AWS::NoValue
 
-  # Upload ids, sizes and kinds of error.
+  # Upload and account ids, sizes and kinds of error. Never an email address.
   Logs:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -207,7 +253,7 @@ Resources:
 
 Outputs:
   ApiUrl:
-    Description: Set SURRENDER_API_URL to this to try the server with the CLI.
+    Description: Set SURRENDER_API_URL to this for the CLI, and VITE_API_BASE_URL for the web app.
     Value: !GetAtt Api.ApiEndpoint
   Bucket:
     Description: Where uploads are kept.

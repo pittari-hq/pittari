@@ -1,4 +1,9 @@
 /** The entry point in AWS: API Gateway calls `handler` for every request. `template.yaml` sets it up. */
+import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
+import { createAccountApi } from "./accounts.ts";
+import { accountStorage } from "./accountStorage.ts";
+import { createGoogle } from "./google.ts";
+import type { Log } from "./http.ts";
 import { awsStorage } from "./storage.ts";
 import { createUploadApi } from "./uploads.ts";
 
@@ -17,20 +22,48 @@ function setting(name: string): string {
   return value;
 }
 
-const api = createUploadApi({
+/** Google's secret is kept encrypted in Parameter Store and read the first time someone needs it. */
+let secret: Promise<string> | undefined;
+function googleSecret(): Promise<string> {
+  secret ??= new SSMClient()
+    .send(new GetParameterCommand({ Name: setting("GOOGLE_SECRET_PARAMETER"), WithDecryption: true }))
+    .then(({ Parameter }) => Parameter!.Value!);
+  // A failed read is tried again next time instead of being remembered.
+  secret.catch(() => (secret = undefined));
+  return secret;
+}
+
+const webUrl = setting("WEB_URL").replace(/\/+$/, "");
+const googleClientId = process.env.GOOGLE_CLIENT_ID;
+const log: Log = (line) => console.log(JSON.stringify(line));
+
+const accounts = createAccountApi({
+  storage: accountStorage({ table: setting("TABLE") }),
+  google: googleClientId
+    ? createGoogle({
+        clientId: googleClientId,
+        clientSecret: googleSecret,
+        redirectUri: `${webUrl}/auth/google/callback`,
+      })
+    : null,
+  log,
+});
+
+const uploads = createUploadApi({
   storage: awsStorage({
     bucket: setting("BUCKET"),
     table: setting("TABLE"),
     dailyBytesPerNetwork: Number(setting("DAILY_BYTES_PER_NETWORK")),
     dailyBytesTotal: Number(setting("DAILY_BYTES_TOTAL")),
   }),
-  webUrl: setting("WEB_URL").replace(/\/+$/, ""),
+  webUrl,
   maxUploadBytes: Number(setting("MAX_UPLOAD_BYTES")),
-  log: (line) => console.log(JSON.stringify(line)),
+  log,
 });
 
 export async function handler(event: HttpEvent) {
   const { method, sourceIp } = event.requestContext.http;
+  const api = /^\/(health$|v1\/uploads(\/|$))/.test(event.rawPath) ? uploads : accounts;
   const { status, body } = await api({
     method,
     path: event.rawPath,

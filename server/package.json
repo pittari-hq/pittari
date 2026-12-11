@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "The surrender.AI servers: the hosted upload API, and the GitHub App that lets a seller pick repos.",
+  "description": "The surrender.AI servers: the hosted API for accounts and uploads, and the GitHub App that lets a seller pick repos.",
   "engines": {
     "node": ">=22.18"
   },
@@ -23,6 +23,7 @@
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1189.0",
     "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/client-ssm": "^3.1189.0",
     "@aws-sdk/lib-dynamodb": "^3.1189.0",
     "@aws-sdk/s3-request-presigner": "^3.1189.0"
   }

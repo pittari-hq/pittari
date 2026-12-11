@@ -8,7 +8,7 @@ This repo holds the open-source CLI that finds and uploads your sessions, the se
 
 ## Status
 
-The CLI, the web app, the GitHub App client and the upload server are here. [server/README.md](server/README.md) shows what happens to an upload and who can read it. The hosted service isn't live yet. Accounts and listings exist only as a contract in [docs/AWS_INTEGRATION.md](docs/AWS_INTEGRATION.md). Redaction and task building aren't part of this repo. In development the web app runs on a mock that keeps demo data in your browser.
+The CLI, the web app, the GitHub App client and the server for accounts and uploads are here. [server/README.md](server/README.md) shows what happens to an upload and who can read it. The hosted service isn't live yet. Connecting repos to an account, tasks and deletion exist only as a contract in [docs/AWS_INTEGRATION.md](docs/AWS_INTEGRATION.md). Redaction and task building aren't part of this repo. In development the web app runs on a mock that keeps demo data in your browser.
 
 ## Use it
 
