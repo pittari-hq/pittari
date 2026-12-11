@@ -16,7 +16,7 @@ const MANIFESTO: Array<[string, string, string]> = [
     "",
   ],
   [
-    "Turns the coding sessions you already have into",
+    "Turns the projects you already have into",
     "RL tasks you can sell to the labs",
     ".",
   ],
