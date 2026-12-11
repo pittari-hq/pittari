@@ -989,6 +989,7 @@ describe("portal", () => {
         .getAllByRole("listitem")
         .map((item) => item.textContent),
     ).toEqual(["156M tokens uploaded", "$12,199 paid out"]);
+    expect(screen.getByText("since Dec 10, 2026")).toBeInTheDocument();
 
     // The privacy policy opens without an account
     fireEvent.click(screen.getByRole("link", { name: "Privacy policy" }));

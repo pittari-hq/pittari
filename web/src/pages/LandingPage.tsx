@@ -26,6 +26,7 @@ const METRICS = [
   { value: "156M", label: "tokens uploaded" },
   { value: "$12,199", label: "paid out" },
 ];
+const METRICS_SINCE = "since Dec 10, 2026";
 
 /** Each symbol is three characters wide, like the logo. */
 const REPO = "</>";
@@ -152,13 +153,16 @@ export function LandingPage() {
               <ArrowRight className="size-[1.1em]" aria-hidden />
             </Link>
             {/* Small enough that both stay on one line on the narrowest phone. */}
-            <ul className="flex divide-x divide-dim whitespace-nowrap text-[min(0.96em,3.7vw)] leading-[1.4] text-paper/70">
-              {METRICS.map(({ value, label }) => (
-                <li key={label} className="px-[0.9em] first:pl-0 last:pr-0">
-                  <span className="text-paper">{value}</span> {label}
-                </li>
-              ))}
-            </ul>
+            <div className="whitespace-nowrap text-[min(0.96em,3.7vw)] leading-[1.4] text-paper/70">
+              <ul className="flex divide-x divide-dim">
+                {METRICS.map(({ value, label }) => (
+                  <li key={label} className="px-[0.9em] first:pl-0 last:pr-0">
+                    <span className="text-paper">{value}</span> {label}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-[0.2em] text-[0.89em]">{METRICS_SINCE}</p>
+            </div>
           </div>
         </section>
       </main>
