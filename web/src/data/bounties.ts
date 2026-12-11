@@ -1,7 +1,7 @@
 import type { Bounty } from "../api/types";
 
 /**
- * The open bounties, one per kind of codebase Surrender AI buys. The mock backend serves
+ * The open bounties, one per kind of codebase surrender.AI buys. The mock backend serves
  * these as they are.
  *
  * Rewards are sized by how much work each bounty takes. A posted reward is a promise to
@@ -228,7 +228,7 @@ export const BOUNTIES: Array<Omit<Bounty, "submission">> = [
       "5 or more complete problem statements have proofs that build with pinned Lean 4 and mathlib. The reviewer matches each formal statement to the original, and #print axioms lists only propext, Classical.choice and Quot.sound.",
       "Model failures follow a protocol fixed up front: 3 named model snapshots, one prompt, the tools, the reasoning budget and a grading rubric. Each model fails each problem in at least 4 of its first 5 attempts. Include all 300 responses and run records.",
       "Each solution names the step that needs real mathematical justification and the first invalid step in a tempting wrong approach. The input and output of any symbolic computation are included.",
-      "For each problem, an independent specialist signs a dated check of the statement, solution, difficulty and grading rubric. Include their qualifications, their corrections and a contact Surrender AI can confirm.",
+      "For each problem, an independent specialist signs a dated check of the statement, solution, difficulty and grading rubric. Include their qualifications, their corrections and a contact surrender.AI can confirm.",
     ],
     rewardUsd: 3_000,
   },

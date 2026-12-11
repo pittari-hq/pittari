@@ -16,7 +16,7 @@ const MANIFESTO: Array<[string, string, string]> = [
     "",
   ],
   [
-    "Surrender AI turns the coding sessions you already have into",
+    "surrender.AI turns the coding sessions you already have into",
     "RL tasks you can sell to the labs",
     ".",
   ],
@@ -66,10 +66,10 @@ export function LandingPage() {
         className="pointer-events-none fixed inset-0 bg-[linear-gradient(180deg,rgba(15,16,18,0.85),rgba(15,16,18,0.6)_38%,rgba(15,16,18,0)_66%)]"
       />
 
-      <header className="relative flex items-center gap-[0.65em] pt-[clamp(14px,3.4svh,56px)] [&_svg]:size-[1.63em]">
-        <Logo size={22} />
+      <header className="relative flex items-center gap-[0.65em] pt-[clamp(14px,3.4svh,56px)] [&_svg]:h-[1.15em] [&_svg]:w-auto">
+        <Logo />
         <span className="text-[1.04em] tracking-tight text-paper">
-          surrender
+          surrender.AI
         </span>
       </header>
 

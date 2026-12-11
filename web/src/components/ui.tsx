@@ -12,21 +12,24 @@ export function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
 }
 
-/** \o/ - hands up. */
-export function Logo({ size = 28 }: { size?: number }) {
+/** The characters \o/ in Geist Mono Black. `size` is the height in pixels. */
+export function Logo({ size = 20 }: { size?: number }) {
   return (
     <svg
-      width={size}
+      width={size * 1.693}
       height={size}
-      viewBox="0 0 28 28"
+      viewBox="0 0 33.86 20"
       role="img"
-      aria-label="Surrender AI"
+      aria-label="surrender.AI"
     >
       <path
-        d="M.4 4h4.4L8.2 24H3.8zM27.6 4h-4.4L19.8 24h4.4z"
+        d="M10.6 20H6.88L0 0H3.72ZM23.26 20 30.14 0H33.86L26.98 20Z"
         className="fill-paper"
       />
-      <circle cx="14" cy="19.4" r="4.6" className="fill-fit" />
+      <path
+        d="M16.93 17.72Q15.12 17.72 13.74 16.92Q12.37 16.12 11.6 14.64Q10.84 13.16 10.84 11.17Q10.84 9.16 11.6 7.69Q12.37 6.21 13.74 5.41Q15.12 4.6 16.93 4.6Q18.74 4.6 20.12 5.41Q21.49 6.21 22.26 7.68Q23.02 9.15 23.02 11.17Q23.02 13.16 22.26 14.64Q21.49 16.12 20.12 16.92Q18.74 17.72 16.93 17.72ZM16.93 14.33Q17.91 14.33 18.42 13.52Q18.93 12.72 18.93 11.15Q18.93 9.58 18.42 8.79Q17.91 8 16.93 8Q15.95 8 15.44 8.79Q14.93 9.58 14.93 11.15Q14.93 12.72 15.44 13.52Q15.95 14.33 16.93 14.33Z"
+        className="fill-fit"
+      />
     </svg>
   );
 }

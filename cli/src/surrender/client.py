@@ -1,4 +1,4 @@
-"""Upload a bundle to Surrender AI in parts, with retries and resume.
+"""Upload a bundle to surrender.AI in parts, with retries and resume.
 
 The bundle is sent as numbered parts (S3 multipart behind presigned URLs). Each
 finished part is recorded on disk, so an interrupted upload picks up from the

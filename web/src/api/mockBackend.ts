@@ -65,7 +65,7 @@ interface MockState {
   githubConnections?: Record<string, string | Record<string, string>>;
   /** User id -> bounty id -> the task they submitted. */
   bountySubmissions?: Record<string, Record<string, BountySubmission>>;
-  /** User id -> what they told Surrender AI about their data. It stays in this browser. */
+  /** User id -> what they told surrender.AI about their data. It stays in this browser. */
   quoteRequests?: Record<string, QuoteRequest>;
 }
 
@@ -188,7 +188,7 @@ export function withEstimate(listing: Listing): Listing {
       : listing.projects.filter((p) => p.onGitHub);
   listing.tokenCount = pool.reduce((sum, p) => sum + p.tokenCount, 0);
   // Pay follows tasks: once they are built the estimate comes from them, and is nothing
-  // when none were built. Before that it is the quote. Both are after Surrender AI's cut.
+  // when none were built. Before that it is the quote. Both are after surrender.AI's cut.
   if (listing.status === "ready") {
     const { lowUsd, highUsd } = addRanges(listing.tasks.map((t) => t.estimate));
     listing.estimate = range(
@@ -581,7 +581,7 @@ export class MockBackend implements SurrenderApi {
       });
     } catch {
       throw new LocalGitHubError(
-        "Can't reach Surrender AI's local server. Run `make dev-github`.",
+        "Can't reach surrender.AI's local server. Run `make dev-github`.",
         0,
       );
     }
@@ -1265,7 +1265,7 @@ export class MockBackend implements SurrenderApi {
     const state = this.loadState();
     const userId = state.currentUserId;
     if (!userId) throw new Error("Sign in to submit a task.");
-    // Only a task Surrender AI has built from the seller's own uploads can be submitted.
+    // Only a task surrender.AI has built from the seller's own uploads can be submitted.
     const listing = Object.values(state.listings).find(
       (l) => l.ownerId === userId && l.tasks.some((t) => t.id === taskId),
     );

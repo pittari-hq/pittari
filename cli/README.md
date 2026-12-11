@@ -1,6 +1,6 @@
-# Surrender AI CLI
+# surrender.AI CLI
 
-Finds the AI coding sessions on your computer (Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode, Grok, Aider, Windsurf and chat exports) and uploads them to Surrender AI.
+Finds the AI coding sessions on your computer (Claude Code, Codex, Cursor, Antigravity, Gemini CLI, OpenCode, Grok, Aider, Windsurf and chat exports) and uploads them to surrender.AI.
 
 ```bash
 pipx install surrender

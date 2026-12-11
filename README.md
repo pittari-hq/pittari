@@ -1,6 +1,6 @@
-# Surrender AI
+# surrender.AI
 
-Surrender AI turns your AI coding sessions and the GitHub repos you choose into redacted tasks that AI labs license to train and test their models. You keep 80% of what buyers pay for your tasks.
+surrender.AI turns your AI coding sessions and the GitHub repos you choose into redacted tasks that AI labs license to train and test their models. You keep 80% of what buyers pay for your tasks.
 
 This repo holds the open-source CLI that finds and uploads your sessions, and the web app where you choose repos and see your listing.
 
@@ -67,9 +67,9 @@ Before a session goes into the bundle, the CLI replaces these with `[REDACTED_SE
 - Passwords inside URLs, such as `postgres://user:password@host`
 - Passwords, and generated values given to names like `API_KEY` or `access_token`, in env files, config, code and command flags
 
-Secrets the CLI misses stay in the upload, and so do names, email addresses and file paths. Surrender AI redacts again on its servers before a buyer sees anything.
+Secrets the CLI misses stay in the upload, and so do names, email addresses and file paths. surrender.AI redacts again on its servers before a buyer sees anything.
 
-Uploaded sessions can contain code. After uploading, install the read-only Surrender AI GitHub App and choose "Only select repositories" on GitHub. For repos you pick, Surrender AI copies code and full commit history across all branches, tags and pull requests, including code later deleted and commit authors' names and emails. It reads pull requests, reviews, issues and comments on lines, in conversations and on commits, along with their authors' GitHub usernames. It skips GitHub Discussions and wikis. You can change your picks or remove the app on GitHub at any time. Projects without a GitHub repo share only their sessions.
+Uploaded sessions can contain code. After uploading, install the read-only surrender.AI GitHub App and choose "Only select repositories" on GitHub. For repos you pick, surrender.AI copies code and full commit history across all branches, tags and pull requests, including code later deleted and commit authors' names and emails. It reads pull requests, reviews, issues and comments on lines, in conversations and on commits, along with their authors' GitHub usernames. It skips GitHub Discussions and wikis. You can change your picks or remove the app on GitHub at any time. Projects without a GitHub repo share only their sessions.
 
 The bundle format is in [docs/BUNDLE_SPEC.md](docs/BUNDLE_SPEC.md).
 
@@ -100,9 +100,9 @@ The bundle format is in [docs/BUNDLE_SPEC.md](docs/BUNDLE_SPEC.md).
 
 ## How selling works
 
-- You get 80% of what a buyer pays for your tasks, within 7 days of the sale. Surrender AI keeps 20%.
-- Every task starts unlisted. Turn on its "Listed" switch to let Surrender AI show buyers a redacted sample and license the redacted task. Turn it off to stop new previews and licenses.
-- Buyers sign with Surrender AI. Surrender AI never puts you in contact with buyers or gives them your name, email or GitHub username.
+- You get 80% of what a buyer pays for your tasks, within 7 days of the sale. surrender.AI keeps 20%.
+- Every task starts unlisted. Turn on its "Listed" switch to let surrender.AI show buyers a redacted sample and license the redacted task. Turn it off to stop new previews and licenses.
+- Buyers sign with surrender.AI. surrender.AI never puts you in contact with buyers or gives them your name, email or GitHub username.
 - You can delete any project and its tasks, or your whole account, at any time. Buyers keep licenses they already hold.
 
 ## Develop

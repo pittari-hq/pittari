@@ -17,7 +17,7 @@ web/dist/
 web/.vite/
 *.tsbuildinfo
 
-# Local Surrender AI artifacts & bundles
+# Local surrender.AI artifacts & bundles
 *.surrender.tar.zst
 *.bundle
 .surrender/

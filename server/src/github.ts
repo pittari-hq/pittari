@@ -1,9 +1,9 @@
 /**
- * The Surrender AI GitHub App.
+ * The surrender.AI GitHub App.
  *
  * A seller picks repos on GitHub's own install screen ("Only select repositories").
  * The app asks for read-only access to code, pull requests and issues, and nothing else.
- * This file is everything Surrender AI does with GitHub: send the seller there, check
+ * This file is everything surrender.AI does with GitHub: send the seller there, check
  * who came back, list the repos they picked, copy those repos with their commit
  * history, read what people wrote about the code, and follow changes.
  *
@@ -60,7 +60,7 @@ export type InstallationChange =
   | { kind: "repositories"; installationId: string; added: string[]; removed: string[] };
 
 /**
- * A seller's approval for Surrender AI to act as them, limited to what the app may read. It is how their accounts are
+ * A seller's approval for surrender.AI to act as them, limited to what the app may read. It is how their accounts are
  * found again later without another trip to GitHub. A secret: never send it to a browser unencrypted, or log it.
  */
 export interface Authorization {
@@ -130,7 +130,7 @@ export class GitHubApp {
 
   /**
    * Asks GitHub who the seller is, to find accounts where they already installed the app: GitHub sends nobody
-   * back from its install screen for those. Someone who has approved Surrender AI before comes straight back.
+   * back from its install screen for those. Someone who has approved surrender.AI before comes straight back.
    */
   authorizeUrl(userId: string, listingId: string): string {
     const query = new URLSearchParams({
@@ -164,11 +164,11 @@ export class GitHubApp {
   }): Promise<{ listingId: string; connections: Connection[]; authorization: Authorization }> {
     const listingId = this.listingFor(input.state, input.userId);
     if (input.installationId !== null && !/^\d{1,20}$/.test(input.installationId)) throw new GitHubError("GitHub didn't confirm the connection. Choose repos again.", 400);
-    if (!input.code) throw new GitHubError("Surrender AI couldn't verify your GitHub account. Choose repos again.", 400);
+    if (!input.code) throw new GitHubError("surrender.AI couldn't verify your GitHub account. Choose repos again.", 400);
 
     const authorization = await this.authorization(
       { code: input.code },
-      new GitHubError("Surrender AI couldn't verify your GitHub account. Choose repos again.", 400),
+      new GitHubError("surrender.AI couldn't verify your GitHub account. Choose repos again.", 400),
     );
     let installations = await this.installationsVisibleTo(authorization.token);
     if (input.installationId !== null) {
@@ -282,7 +282,7 @@ export class GitHubApp {
       });
     } catch {
       // Git's own message can name the repo, so it is not passed on.
-      throw new GitHubError("Surrender AI couldn't copy this repo from GitHub. Try again in a minute.", 502);
+      throw new GitHubError("surrender.AI couldn't copy this repo from GitHub. Try again in a minute.", 502);
     }
   }
 
@@ -348,7 +348,7 @@ export class GitHubApp {
   /** The repo, if the seller picked it. GitHub would let the app read any public repo, so this is checked here. */
   private async picked(installationId: string, fullName: string): Promise<InstalledRepo> {
     const repo = (await this.repositories(installationId)).find((r) => r.remote === remoteOf(fullName));
-    if (!repo) throw new GitHubError("Surrender AI can't read this repo. Check that it's selected on GitHub.", 404);
+    if (!repo) throw new GitHubError("surrender.AI can't read this repo. Check that it's selected on GitHub.", 404);
     return repo;
   }
 

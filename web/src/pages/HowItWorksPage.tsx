@@ -48,7 +48,7 @@ function Chip({ children, accent }: { children: ReactNode; accent?: boolean }) {
 function Node() {
   return (
     <div className="flex h-16 w-[5.25rem] items-center justify-center rounded-xl border border-fit/50 bg-fit/10 text-[13px] text-paper">
-      <Logo size={30} />
+      <Logo size={22} />
     </div>
   );
 }
@@ -56,7 +56,7 @@ function Node() {
 // Three repos, drawn as bars so no name is made up.
 const REPO_BARS = ["4.5rem", "6rem", "3.5rem"];
 
-/** GitHub repos on the left, feeding into Surrender AI on the right. */
+/** GitHub repos on the left, feeding into surrender.AI on the right. */
 function ReposVisual() {
   return (
     <div className="flex w-full items-center">
@@ -233,7 +233,7 @@ function UpfrontVisual() {
   );
 }
 
-/** Each sale sends money across to your account: the example price less Surrender AI's 20%. */
+/** Each sale sends money across to your account: the example price less surrender.AI's 20%. */
 function PayoutVisual() {
   return (
     <div className="flex w-full items-center gap-3">
@@ -361,7 +361,7 @@ const SLIDES: Array<{ title: string; line: string; visual: () => ReactNode }> =
     },
     {
       title: "Get paid again when your tasks sell",
-      line: "Tasks can sell for up to $2,500, but usually under $500. Surrender AI takes a 20% cut.",
+      line: "Tasks can sell for up to $2,500, but usually under $500. surrender.AI takes a 20% cut.",
       visual: PayoutVisual,
     },
     {
@@ -415,7 +415,7 @@ export function HowItWorksPage() {
 
   return (
     <FlowShell step={2} progress={(index + 1) / (SLIDES.length + 1)}>
-      <Title>How Surrender AI works</Title>
+      <Title>How surrender.AI works</Title>
       <AnimatePresence mode="wait">
         <motion.div
           key={index}

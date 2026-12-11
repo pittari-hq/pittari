@@ -1,4 +1,4 @@
-"""Fixture tests for all Surrender AI AI tool adapters."""
+"""Fixture tests for all AI tool adapters."""
 
 from __future__ import annotations
 

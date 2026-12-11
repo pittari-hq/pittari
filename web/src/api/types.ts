@@ -10,7 +10,7 @@ import type {
  * (production) both implement SurrenderApi.
  *
  * There is no buyer-facing API here. Buyers never reach a seller through
- * Surrender AI's API: Surrender AI shows samples and sells tasks itself.
+ * surrender.AI's API: surrender.AI shows samples and sells tasks itself.
  */
 
 export type ListingStatus =
@@ -34,7 +34,7 @@ export interface User {
   quoteRequestedAt: string | null;
 }
 
-/** What someone with data that isn't code tells Surrender AI. The reply goes to their account email. */
+/** What someone with data that isn't code tells surrender.AI. The reply goes to their account email. */
 export interface QuoteRequest {
   fullName: string;
   datasetSize: (typeof DATASET_SIZES)[number];
@@ -58,7 +58,7 @@ export interface Project {
   onGitHub: boolean;
   sessionCount: number;
   tokenCount: number;
-  /** True once the seller has selected its repo in the Surrender AI GitHub App. */
+  /** True once the seller has selected its repo in the surrender.AI GitHub App. */
   connected: boolean;
 }
 
@@ -71,7 +71,7 @@ export interface EstimateRange {
   highUsd: number;
 }
 
-/** One GitHub account with the Surrender AI GitHub App installed. */
+/** One GitHub account with the surrender.AI GitHub App installed. */
 export interface GitHubConnection {
   installationId: string;
   accountLogin: string;
@@ -104,7 +104,7 @@ export interface ExtractedTask {
   /** What this task may sell for. */
   estimate: EstimateRange;
   /**
-   * Off until the seller turns it on, task by task. While on, Surrender AI can show buyers
+   * Off until the seller turns it on, task by task. While on, surrender.AI can show buyers
    * this task's redacted sample and license the redacted task.
    */
   listed: boolean;
@@ -116,7 +116,7 @@ export interface RedactionDiffItem {
   afterPreview: string;
 }
 
-/** A redacted excerpt of one task, as Surrender AI would show it to a buyer. */
+/** A redacted excerpt of one task, as surrender.AI would show it to a buyer. */
 export interface BuyerSample {
   id: string;
   taskId: string;
@@ -159,7 +159,7 @@ export interface Listing {
   /** Tokens in the sessions of connected projects, or of every project on GitHub before one is connected. */
   tokenCount: number;
   /**
-   * What the seller may earn, after Surrender AI's cut: the initial quote until tasks are built, then
+   * What the seller may earn, after surrender.AI's cut: the initial quote until tasks are built, then
    * based on the tasks. Pay follows tasks, so no tasks means 0. Projects have no price.
    */
   estimate: EstimateRange;
@@ -181,7 +181,7 @@ export interface BountySubmission {
 }
 
 /**
- * A frontier task Surrender AI posts for anyone to solve. The work reaches Surrender AI like any
+ * A frontier task surrender.AI posts for anyone to solve. The work reaches surrender.AI like any
  * other task: sessions uploaded with the CLI, and repos connected. The seller then
  * submits the task that solves the bounty. It is accepted, and paid, only when it
  * meets every item in `criteria`.
@@ -245,11 +245,11 @@ export interface SurrenderApi {
   /** Both belong to the account and come before the first upload. */
   completeTutorial(): Promise<User>;
   acceptPolicies(input: Omit<PolicyAcceptance, "acceptedAt">): Promise<User>;
-  /** Ask Surrender AI for a custom quote for data that isn't code. Once per account. */
+  /** Ask surrender.AI for a custom quote for data that isn't code. Once per account. */
   requestQuote(input: QuoteRequest): Promise<User>;
 
   /**
-   * Where to send the seller to choose repos: the Surrender AI GitHub App's install page,
+   * Where to send the seller to choose repos: the surrender.AI GitHub App's install page,
    * where GitHub offers "Only select repositories". The first time, GitHub only confirms who
    * they are, which connects every account of theirs that already has the app. After that,
    * loading a listing is enough to find them.
@@ -273,7 +273,7 @@ export interface SurrenderApi {
   ): Promise<Listing>;
 
   /**
-   * Delete one project for good, from every upload that holds it: its sessions, Surrender AI's
+   * Delete one project for good, from every upload that holds it: its sessions, surrender.AI's
    * copy of its repo, its tasks and their bounty submissions.
    */
   deleteProject(projectId: string): Promise<DeletionReceipt>;

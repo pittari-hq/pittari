@@ -1,4 +1,4 @@
-"""A local stand-in for the Surrender AI upload API and its object storage."""
+"""A local stand-in for the surrender.AI upload API and its object storage."""
 
 from __future__ import annotations
 

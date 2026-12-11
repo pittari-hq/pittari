@@ -79,7 +79,7 @@ export function ReposPage() {
   return (
     <FlowShell step={6}>
       <Title>
-        {none ? "Choose repos Surrender AI can read" : "Repo access"}
+        {none ? "Choose repos surrender.AI can read" : "Repo access"}
       </Title>
 
       <ProjectList

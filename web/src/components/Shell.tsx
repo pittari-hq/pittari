@@ -177,8 +177,8 @@ export function AppShell({
     <div className="min-h-dvh pb-24">
       <header className="border-b border-line">
         <div className="mx-auto flex h-14 max-w-4xl items-center justify-between px-5">
-          <Link to="/" aria-label="Surrender AI home">
-            <Logo size={22} />
+          <Link to="/" aria-label="surrender.AI home">
+            <Logo size={17} />
           </Link>
           {account && <AccountMenu />}
         </div>

@@ -4,12 +4,12 @@ PYTHON ?= python3
 VENV := cli/.venv
 
 help:
-	@echo "Surrender AI: CLI and web app"
+	@echo "surrender.AI: CLI and web app"
 	@echo ""
 	@echo "Targets:"
 	@echo "  make setup        Install CLI virtualenv and web dependencies"
 	@echo "  make install-cli  Install surrender CLI from source into local Python environment"
-	@echo "  make dev-web      Start the Surrender AI web app locally (http://localhost:5173)"
+	@echo "  make dev-web      Start the surrender.AI web app locally (http://localhost:5173)"
 	@echo "  make github-app   Register a GitHub App for local development (once)"
 	@echo "  make dev-github   Start the web app with GitHub repo selection"
 	@echo "  make test         Run the CLI, web and server test suites"

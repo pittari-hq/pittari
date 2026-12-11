@@ -109,7 +109,7 @@ function Missing({ children }: { children: ReactNode }) {
   );
 }
 
-/** For data that isn't code: what they have, so Surrender AI can come back with a quote. */
+/** For data that isn't code: what they have, so surrender.AI can come back with a quote. */
 export function QuotePage() {
   const navigate = useNavigate();
   const { user, loading, refreshUser } = useAuth();

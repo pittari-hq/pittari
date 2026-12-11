@@ -1,4 +1,4 @@
-"""Configuration and local paths for Surrender AI CLI."""
+"""Configuration and local paths for surrender.AI CLI."""
 
 from __future__ import annotations
 

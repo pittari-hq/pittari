@@ -298,7 +298,7 @@ describe("mock backend", () => {
     expect(listing.tokenCount).toBe(
       onGitHub.reduce((sum, r) => sum + r.tokenCount, 0),
     );
-    // Earnings are always after Surrender AI's cut, before and after tasks are built.
+    // Earnings are always after surrender.AI's cut, before and after tasks are built.
     expect(listing.estimate.highUsd).toBe(
       near(SELLER_SHARE * rate(listing.tokenCount)),
     );
@@ -648,7 +648,7 @@ describe("mock backend with the real GitHub (`make dev-github`)", () => {
         if (!installed[id]) {
           return json(404, {
             error:
-              "Surrender AI's GitHub App was removed. Reinstall it on GitHub.",
+              "surrender.AI's GitHub App was removed. Reinstall it on GitHub.",
           });
         }
         return json(200, describeInstall(id));
@@ -927,7 +927,7 @@ async function walkToRepos(claimToken: string) {
 
   expect(
     await screen.findByRole("heading", {
-      name: "Choose repos Surrender AI can read",
+      name: "Choose repos surrender.AI can read",
     }),
   ).toBeInTheDocument();
 }
@@ -1016,7 +1016,7 @@ describe("portal", () => {
       await screen.findByRole("heading", { name: "Sign in" }),
     ).toBeInTheDocument();
     await switches(
-      "New to Surrender AI? Create an account",
+      "New to surrender.AI? Create an account",
       "Create your account",
     );
   });
@@ -1156,7 +1156,7 @@ describe("portal", () => {
     renderAt("/onboarding/upload");
     fireEvent.click(await screen.findByRole("link", { name: "Back" }));
     expect(
-      await screen.findByRole("heading", { name: "How Surrender AI works" }),
+      await screen.findByRole("heading", { name: "How surrender.AI works" }),
     ).toBeInTheDocument();
     // Already agreed, so nothing here points at the agreements
     expect(screen.queryByText(/agreements/)).not.toBeInTheDocument();
@@ -1305,7 +1305,7 @@ describe("portal", () => {
     const button = { name: `Delete ${project.name}` };
     fireEvent.click(await screen.findByRole("button", button));
     const dialog = screen.getByRole("dialog", {
-      name: "Delete this project from Surrender AI?",
+      name: "Delete this project from surrender.AI?",
     });
     expect(dialog.textContent).toContain(project.name);
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -1537,7 +1537,7 @@ describe("portal", () => {
       expect(
         screen.getByRole("heading", {
           level: 1,
-          name: "How Surrender AI works",
+          name: "How surrender.AI works",
         }),
       ).toBeInTheDocument();
       expect(screen.getAllByRole("list", { name: /^Step/ })).toHaveLength(1);
@@ -1659,7 +1659,7 @@ describe("portal", () => {
     // Their upload is waiting, so there is no CLI step to send them to.
     expect(
       await screen.findByRole("heading", {
-        name: "Choose repos Surrender AI can read",
+        name: "Choose repos surrender.AI can read",
       }),
     ).toBeInTheDocument();
   });
@@ -1679,7 +1679,7 @@ describe("portal", () => {
 
     // GitHub's own screen (a demo stand-in here) is where repos are picked
     expect(
-      await screen.findByRole("heading", { name: "Install Surrender AI" }),
+      await screen.findByRole("heading", { name: "Install surrender.AI" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("checkbox", { name: /internal-ledger-svc/ }),
@@ -1689,7 +1689,7 @@ describe("portal", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Install" }));
 
-    // Back in Surrender AI: the two picked repos are connected and the estimate follows
+    // Back in surrender.AI: the two picked repos are connected and the estimate follows
     expect(
       await screen.findByRole("heading", { name: "Repo access" }),
     ).toBeInTheDocument();

@@ -129,7 +129,7 @@ test("says so when the app was uninstalled", async () => {
   assert.equal(res.status, 404);
 });
 
-test("answers only the Surrender AI web app, and only JSON", async () => {
+test("answers only the surrender.AI web app, and only JSON", async () => {
   const elsewhere = await post("/v1/listings/lst_abc/github/install-url", {}, { Origin: "https://evil.example" });
   assert.equal(elsewhere.status, 403);
   assert.equal(elsewhere.headers.get("access-control-allow-origin"), null);

@@ -46,7 +46,7 @@ def gemini_home() -> Path:
 def gemini_dirs() -> list[Path]:
     """Every directory Gemini CLI may keep runtime state in, most specific first.
 
-    ``GEMINI_HOME`` points straight at a ``.gemini`` directory (Surrender AI's own override).
+    ``GEMINI_HOME`` points straight at a ``.gemini`` directory (surrender.AI's own override).
     ``GEMINI_CLI_HOME`` is the tool's variable and replaces the *home* directory.
     Under macOS seatbelt sandboxing the CLI writes to ``~/.cache/.gemini`` instead.
     """

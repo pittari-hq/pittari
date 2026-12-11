@@ -1,4 +1,4 @@
-"""Surrender AI command-line interface."""
+"""surrender.AI command-line interface."""
 
 from __future__ import annotations
 
@@ -132,7 +132,7 @@ def _tools_found(res: collector.CollectionResult) -> list[str]:
 
 
 def _github(project: dict) -> str:
-    """Surrender AI reads repos from GitHub only, so only these projects can become tasks."""
+    """surrender.AI reads repos from GitHub only, so only these projects can become tasks."""
     return "Yes" if project["on_github"] else "No"
 
 
@@ -541,7 +541,7 @@ def cmd_link(args) -> int:
 
 def cmd_doctor(args) -> int:
     cfg = _load_cfg(args)
-    table = Table(title=f"Surrender AI {__version__}", header_style="bold")
+    table = Table(title=f"surrender.AI {__version__}", header_style="bold")
     table.add_column("Check")
     table.add_column("Status")
     table.add_column("Details")
@@ -606,7 +606,7 @@ def _add_project_flags(p: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="surrender",
-        description="Find your AI coding sessions and upload them to Surrender AI.",
+        description="Find your AI coding sessions and upload them to surrender.AI.",
         epilog="Run `surrender` with no command to choose projects and upload.",
     )
     ap.add_argument("--version", action="version", version=f"surrender {__version__}")

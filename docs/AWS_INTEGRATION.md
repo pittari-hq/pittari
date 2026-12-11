@@ -7,7 +7,7 @@ Scope: the seller side, from upload to a ready listing. There is no buyer-facing
 ## Rules the backend must keep
 
 1. **Redaction is server-side.** The CLI removes the secrets it recognises (API keys, tokens, private keys, passwords in known shapes) and nothing else. Treat every bundle as still containing secrets and personal data: encrypt at rest, restrict access, and redact before anything is shown to a buyer.
-2. **Code, history and feedback come from GitHub only**, through the Surrender AI GitHub App, and only for the repositories in the seller's installation. The CLI never sends repo files or git history. History holds code and secrets that were deleted since, and other people's names and emails. Pull requests, reviews, comments and issues hold their GitHub usernames and what they wrote. Rule 1 covers all of it: redact secrets, emails, names and usernames before anything is shown to a buyer.
+2. **Code, history and feedback come from GitHub only**, through the surrender.AI GitHub App, and only for the repositories in the seller's installation. The CLI never sends repo files or git history. History holds code and secrets that were deleted since, and other people's names and emails. Pull requests, reviews, comments and issues hold their GitHub usernames and what they wrote. Rule 1 covers all of it: redact secrets, emails, names and usernames before anything is shown to a buyer.
 3. **Buyers and sellers are never connected.** No endpoint returns a seller's name, email or GitHub login to a buyer, and no endpoint lets a buyer send a message to a seller.
 4. **A listing belongs to one account.** Every `/v1/listings/*` call must check the caller owns the listing. A claim token can be attached once.
 5. **Nothing of a task is offered to buyers until its `listed` is true.** It is false on every new task, and the seller sets it task by task.
@@ -108,7 +108,7 @@ Completes the multipart upload. Verify the object's size and SHA-256 against the
 | `/v1/auth/google` | `POST` | `{ code, state }` → `{ user, accessToken }`. Verify `state`, exchange `code` with Google, and sign in the account with that verified email, creating it the first time. |
 | `/v1/auth/me` | `GET` | Current user: `{ id, email, name, createdAt, policiesAccepted, tutorialCompletedAt, quoteRequestedAt }` |
 | `/v1/account/tutorial/complete` | `POST` | The seller finished or skipped "how it works". → the user, with `tutorialCompletedAt` set. |
-| `/v1/account/quote-request` | `POST` | Someone whose data isn't code asks for a custom quote. `{ fullName, datasetSize, dataTypes, industries, primaryLanguage, canLicense }` → the user, with `quoteRequestedAt` set. The choices are the strings in [`web/src/data/quoteRequest.ts`](../web/src/data/quoteRequest.ts). Reject an empty name, and an empty `dataTypes` or `industries`. Store it and notify Surrender AI's team, who reply to the account's email. Once per account: a second call changes nothing. Delete it with the account. |
+| `/v1/account/quote-request` | `POST` | Someone whose data isn't code asks for a custom quote. `{ fullName, datasetSize, dataTypes, industries, primaryLanguage, canLicense }` → the user, with `quoteRequestedAt` set. The choices are the strings in [`web/src/data/quoteRequest.ts`](../web/src/data/quoteRequest.ts). Reject an empty name, and an empty `dataTypes` or `industries`. Store it and notify surrender.AI's team, who reply to the account's email. Once per account: a second call changes nothing. Delete it with the account. |
 | `/v1/account/policies/accept` | `POST` | `{ usageAgreementVersion, privacyPolicyVersion, sellerLicensingVersion, ownershipAttestation }` → the user, with `policiesAccepted` set. Store the versions, the time and the user. Return `policiesAccepted: null` again when a version changes. Required before GitHub can be connected. |
 | `/v1/claim/{claimToken}` | `GET` | Listing summary for the claim page: counts and projects from the manifest. No session text. |
 | `/v1/claim/{claimToken}/attach` | `POST` | Attach the listing to the signed-in user. Fails if another account already has. |
@@ -141,9 +141,9 @@ Both take tasks off sale at once. Licenses buyers already hold are not affected.
 
 ## Bounties (web)
 
-Tasks Surrender AI posts for anyone to solve. The main page lists them in its Bounties tab. The mock serves the ones in [`web/src/data/bounties.ts`](../web/src/data/bounties.ts).
+Tasks surrender.AI posts for anyone to solve. The main page lists them in its Bounties tab. The mock serves the ones in [`web/src/data/bounties.ts`](../web/src/data/bounties.ts).
 
-Work for a bounty reaches Surrender AI the same way as any other task: sessions uploaded with the CLI, and repos connected. Nothing is uploaded on the bounty page. There the seller picks one of the tasks already built from their uploads and submits it for review.
+Work for a bounty reaches surrender.AI the same way as any other task: sessions uploaded with the CLI, and repos connected. Nothing is uploaded on the bounty page. There the seller picks one of the tasks already built from their uploads and submits it for review.
 
 | Endpoint | Method | Notes |
 | :--- | :--- | :--- |
@@ -158,11 +158,11 @@ Work for a bounty reaches Surrender AI the same way as any other task: sessions 
 
 The backend sets `estimate`, always a range: `{ lowUsd, highUsd }`. Responses carry those two amounts only, and nothing that went into them. Keep the low end conservative: a seller should be surprised by a higher sale, not a lower one.
 
-Prices belong to tasks. A task's `estimate` is what it may sell for. A listing's is what the seller may earn, after Surrender AI's 20%: the initial quote until its tasks are built, then a range based on those tasks, which is 0 to 0 when none were built. Its low end also allows for tasks that never sell, so it is lower than the sum of the tasks' low ends. Projects have no price. `listing.tokenCount` counts tokens in the listing's sessions: those of connected projects, or of every project with a GitHub remote before one is connected.
+Prices belong to tasks. A task's `estimate` is what it may sell for. A listing's is what the seller may earn, after surrender.AI's 20%: the initial quote until its tasks are built, then a range based on those tasks, which is 0 to 0 when none were built. Its low end also allows for tasks that never sell, so it is lower than the sum of the tasks' low ends. Projects have no price. `listing.tokenCount` counts tokens in the listing's sessions: those of connected projects, or of every project with a GitHub remote before one is connected.
 
 ## Choosing repos with the GitHub App
 
-Sellers choose repos on GitHub's own install screen, where GitHub offers **Only select repositories**. Surrender AI never asks for access to all of an account's repos, and has no repo picker of its own.
+Sellers choose repos on GitHub's own install screen, where GitHub offers **Only select repositories**. surrender.AI never asks for access to all of an account's repos, and has no repo picker of its own.
 
 ### In this repo
 
@@ -175,7 +175,7 @@ It reads a repo in two ways. Both refuse a repo the seller did not pick, even a 
 
 GitHub allows about 5,000 requests an hour, and reviews take one request per pull request. `feedback` waits when it reaches the limit, so run it in a background job, not inside a web request.
 
-[`server/src/server.ts`](../server/src/server.ts) serves the two endpoints below for local development only. It has no accounts, so it listens on `127.0.0.1` and allows browser requests from the local Surrender AI web app's origin only.
+[`server/src/server.ts`](../server/src/server.ts) serves the two endpoints below for local development only. It has no accounts, so it listens on `127.0.0.1` and allows browser requests from the local surrender.AI web app's origin only.
 
 ### App registration
 
@@ -211,13 +211,13 @@ make github-app ARGS="--org your-org --public --web-url https://app.surrender.ai
 
 #### Finding connected accounts
 
-GitHub's install page is a dead end for an account that already has the app: it may not send the seller back. So the first trip goes to the authorize URL, where GitHub only confirms who the seller is, and returns straight away if they approved Surrender AI before. They come back to the same callback with `code` and `state` but no `installation_id`, and the web app posts `installationId: null`. Connect every installation in `GET /user/installations` that owns one of the listing's projects. If that adds nothing, the web app asks for the URL again and gets the install page.
+GitHub's install page is a dead end for an account that already has the app: it may not send the seller back. So the first trip goes to the authorize URL, where GitHub only confirms who the seller is, and returns straight away if they approved surrender.AI before. They come back to the same callback with `code` and `state` but no `installation_id`, and the web app posts `installationId: null`. Connect every installation in `GET /user/installations` that owns one of the listing's projects. If that adds nothing, the web app asks for the URL again and gets the install page.
 
 Keep the seller's user token and refresh token from any exchanged `code`, encrypted, on their **account** rather than the listing. Never send them to a browser. Then on each `GET /v1/listings/{id}` while the listing is `pending_repos` or `ready`, list the seller's installations again and update `connected`. That checks repos off without a click when the seller left halfway, added an account on GitHub, or uploaded again. `accounts` in [`server/src/github.ts`](../server/src/github.ts) does this and renews the token. A refresh token works once, so make one renewal at a time per seller and store the new pair. When it fails with 401, forget the tokens, and the next trip goes to the authorize URL again.
 
 A seller can use two GitHub logins. Remember every installation they connected, and don't disconnect one only because the newest login can't see it: ask about it with `refresh`, and disconnect it when that returns null.
 
-Surrender AI can't pre-select repos for the seller: GitHub's `suggested_target_id` and `repository_ids[]` parameters take numeric ids, and the ids of private repos can't be read before the app is installed.
+surrender.AI can't pre-select repos for the seller: GitHub's `suggested_target_id` and `repository_ids[]` parameters take numeric ids, and the ids of private repos can't be read before the app is installed.
 
 Projects whose remote is not on github.com, or that have none, have `onGitHub: false` and cannot be connected.
 

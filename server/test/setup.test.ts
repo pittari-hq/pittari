@@ -15,7 +15,7 @@ function envFile(): string {
 }
 
 test("asks GitHub for read-only access to code, issues and pull requests, and nothing else", () => {
-  const m = manifest({ name: "Surrender AI", webUrl: "http://localhost:5173", redirectUrl: "http://localhost:8788/created", isPublic: false });
+  const m = manifest({ name: "surrender.AI", webUrl: "http://localhost:5173", redirectUrl: "http://localhost:8788/created", isPublic: false });
   assert.deepEqual(m.default_permissions, { contents: "read", issues: "read", metadata: "read", pull_requests: "read" });
   assert.deepEqual(m.callback_urls, ["http://localhost:5173/github/callback"]);
   assert.equal(m.request_oauth_on_install, true);
@@ -23,7 +23,7 @@ test("asks GitHub for read-only access to code, issues and pull requests, and no
   assert.equal("hook_attributes" in m, false);
 
   const hosted = manifest({
-    name: "Surrender AI",
+    name: "surrender.AI",
     webUrl: "https://app.surrender.ai",
     redirectUrl: "http://localhost:8788/created",
     webhookUrl: "https://api.surrender.ai/v1/github/webhook",

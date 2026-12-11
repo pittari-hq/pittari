@@ -16,10 +16,10 @@ The column lists are the Arrow schemas in [`cli/src/surrender/schema.py`](../cli
 
 ## What is in it
 
-- **Session text, with recognised secrets removed.** Prompts, replies, reasoning, tool inputs and tool outputs. Tool outputs often include file contents. The CLI replaces each secret it recognises with `[REDACTED_SECRET]` before a row is written: API keys and tokens in known formats, private key blocks, JSON web tokens, passwords inside URLs, and values given to names like `API_KEY` or `password`. The rules are in [`cli/src/surrender/scrub.py`](../cli/src/surrender/scrub.py). A secret in another format stays in, and names, email addresses and paths are not touched, so treat a bundle as sensitive. Full redaction is done on Surrender AI's servers.
+- **Session text, with recognised secrets removed.** Prompts, replies, reasoning, tool inputs and tool outputs. Tool outputs often include file contents. The CLI replaces each secret it recognises with `[REDACTED_SECRET]` before a row is written: API keys and tokens in known formats, private key blocks, JSON web tokens, passwords inside URLs, and values given to names like `API_KEY` or `password`. The rules are in [`cli/src/surrender/scrub.py`](../cli/src/surrender/scrub.py). A secret in another format stays in, and names, email addresses and paths are not touched, so treat a bundle as sensitive. Full redaction is done on surrender.AI's servers.
 - **Only the projects that were chosen.** A project is the repo a session ran in, or its folder when it ran outside a repo. Sessions from projects left out with the checklist, `--exclude` or `--only` are not in the bundle.
 - **Each field is capped** at `max_field_chars` (200,000 by default). Longer values are cut and marked `... [truncated N chars]`.
-- **No repo contents and no git history.** For each session the CLI reads two things from the checkout it ran in: the top-level folder and the remote URL (`git rev-parse --show-toplevel`, `git config --get remote.<name>.url`). Credentials in a remote URL are stripped. Code, commit history, pull requests and issues come from GitHub, from the repos the seller selects in the Surrender AI GitHub App.
+- **No repo contents and no git history.** For each session the CLI reads two things from the checkout it ran in: the top-level folder and the remote URL (`git rev-parse --show-toplevel`, `git config --get remote.<name>.url`). Credentials in a remote URL are stripped. Code, commit history, pull requests and issues come from GitHub, from the repos the seller selects in the surrender.AI GitHub App.
 
 ## Tables
 
@@ -37,7 +37,7 @@ The column lists are the Arrow schemas in [`cli/src/surrender/schema.py`](../cli
 
 `content_tokens` is an approximation: the characters in a step's `text`, `tool_input` and `tool_output`, divided by 4 and rounded up. It is counted after the per-field cap.
 
-The bundle carries no prices. Surrender AI prices tasks after it builds them.
+The bundle carries no prices. surrender.AI prices tasks after it builds them.
 
 ## Manifest
 

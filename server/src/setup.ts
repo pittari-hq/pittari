@@ -1,5 +1,5 @@
 /**
- * `make github-app`: register the Surrender AI GitHub App in one click.
+ * `make github-app`: register the surrender.AI GitHub App in one click.
  *
  * It opens GitHub with the app's settings already filled in (GitHub calls this a manifest).
  * You press "Create GitHub App" there. GitHub sends the new app's keys back to this script,
@@ -34,11 +34,11 @@ export function manifest(options: { name: string; webUrl: string; redirectUrl: s
   return {
     name: options.name,
     url: options.webUrl,
-    description: "In repos you pick, Surrender AI copies code and full history and reads PRs, reviews, comments and issues.",
+    description: "In repos you pick, surrender.AI copies code and full history and reads PRs, reviews, comments and issues.",
     redirect_url: options.redirectUrl,
     // Where GitHub sends a seller after they install the app or change its repos.
     callback_urls: [`${options.webUrl}/github/callback`],
-    // Makes GitHub send a `code` on that redirect, which is how Surrender AI checks who installed the app.
+    // Makes GitHub send a `code` on that redirect, which is how surrender.AI checks who installed the app.
     request_oauth_on_install: true,
     public: options.isPublic,
     // Contents covers commit history. GitHub adds metadata to every app.
@@ -53,7 +53,7 @@ const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] as string);
 
 const page = (body: string) =>
-  `<!doctype html><meta charset="utf-8"><title>Surrender AI GitHub App</title>` +
+  `<!doctype html><meta charset="utf-8"><title>surrender.AI GitHub App</title>` +
   `<body style="font:16px system-ui;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0">${body}</body>`;
 
 function envFileText(values: Record<string, string>): string {
@@ -87,7 +87,7 @@ export function runSetup(options: SetupOptions = {}): Promise<{ slug: string; se
     ? `https://github.com/organizations/${options.org}/settings/apps/new`
     : "https://github.com/settings/apps/new";
   const settings = manifest({
-    name: options.name ?? "Surrender AI",
+    name: options.name ?? "surrender.AI",
     webUrl,
     redirectUrl: `${origin}/created`,
     webhookUrl: options.webhookUrl,
@@ -153,9 +153,9 @@ export function runSetup(options: SetupOptions = {}): Promise<{ slug: string; se
           server.close();
           resolve({ slug: created.slug, server });
         } catch (err) {
-          html(502, "<p>Surrender AI didn't receive the GitHub App details. Run <code>make github-app</code> again.</p>");
+          html(502, "<p>surrender.AI didn't receive the GitHub App details. Run <code>make github-app</code> again.</p>");
           server.close();
-          reject(new Error(`Surrender AI didn't receive the GitHub App details (${err instanceof Error ? err.message : "unknown"}). Run \`make github-app\` again.`));
+          reject(new Error(`surrender.AI didn't receive the GitHub App details (${err instanceof Error ? err.message : "unknown"}). Run \`make github-app\` again.`));
         }
         return;
       }

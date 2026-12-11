@@ -202,7 +202,7 @@ export function GitHubDemoPage() {
           </span>
         </div>
         <div className="rounded-md border border-[#d1d9e0] bg-white p-5">
-          <h1 className="text-base font-semibold">Install Surrender AI</h1>
+          <h1 className="text-base font-semibold">Install surrender.AI</h1>
           {accounts.length > 1 && (
             <select
               aria-label="Account"

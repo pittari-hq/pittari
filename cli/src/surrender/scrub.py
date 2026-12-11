@@ -6,7 +6,7 @@ URLs, and values assigned to names like ``API_KEY`` or ``password``. Each one is
 replaced with ``[REDACTED_SECRET]``.
 
 It is a first pass, not a guarantee. A secret in a shape nothing here matches gets
-through, which is why Surrender AI redacts again on its servers before a buyer sees
+through, which is why surrender.AI redacts again on its servers before a buyer sees
 anything. The rules lean towards leaving code alone: ``API_KEY = os.environ["K"]``
 names a secret without holding one, so it is kept as written.
 """

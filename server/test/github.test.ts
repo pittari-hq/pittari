@@ -266,7 +266,7 @@ test("copies a repo the seller picked with every commit, branch, tag and pull re
   assert.deepEqual(asked, []);
 
   // Picked, but GitHub has nothing to send: the error says so without Git's wording, and no copy is left behind
-  await refuses(() => app.clone("101", "example-dev/docs", join(tmp, "gone")), 502, /^Surrender AI couldn't copy this repo from GitHub\. Try again in a minute\.$/);
+  await refuses(() => app.clone("101", "example-dev/docs", join(tmp, "gone")), 502, /^surrender\.AI couldn't copy this repo from GitHub\. Try again in a minute\.$/);
   await assert.rejects(stat(join(tmp, "gone")));
 });
 

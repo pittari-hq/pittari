@@ -23,7 +23,7 @@ const ROLE: Record<
   tool: "Tests",
 };
 
-/** One redacted excerpt, as Surrender AI would show it to a buyer. The list underneath is for the seller only. */
+/** One redacted excerpt, as surrender.AI would show it to a buyer. The list underneath is for the seller only. */
 export function SampleCard({ sample }: { sample: BuyerSample }) {
   return (
     <article className="overflow-hidden rounded-xl border border-line bg-panel">

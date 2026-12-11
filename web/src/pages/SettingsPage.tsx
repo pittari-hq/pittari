@@ -98,7 +98,7 @@ function Projects({
       />
       {deleting && (
         <ConfirmDelete
-          title="Delete this project from Surrender AI?"
+          title="Delete this project from surrender.AI?"
           confirm="Delete project"
           onClose={() => setDeleting(null)}
           onDelete={async () => {

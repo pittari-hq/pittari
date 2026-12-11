@@ -42,7 +42,7 @@ def test_counts_tokens_and_never_prices_them(tmp_path: Path, checkout: Path):
     path = write_sessions(tmp_path / "s.jsonl", [{"id": "a", "cwd": str(checkout), "steps": steps}])
     res = collect(path)
     assert res.content_tokens == 1_000_000
-    # Pricing happens on Surrender AI's side, per task. Nothing here carries a dollar figure.
+    # Pricing happens on surrender.AI's side, per task. Nothing here carries a dollar figure.
     assert not hasattr(res, "estimated_value_usd")
     assert all("estimated_value_usd" not in row for row in res.repos + res.projects)
 

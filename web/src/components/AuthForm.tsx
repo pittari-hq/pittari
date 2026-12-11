@@ -153,7 +153,7 @@ export function AuthForm({
           >
             {mode === "register"
               ? "Have an account? Sign in"
-              : "New to Surrender AI? Create an account"}
+              : "New to surrender.AI? Create an account"}
           </TextButton>
         </div>
       </form>

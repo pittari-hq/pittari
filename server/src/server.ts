@@ -88,7 +88,7 @@ export function createHandler(options: ServerOptions) {
     if (req.method === "POST" && path === "/v1/github/webhook") {
       const raw = await readBody(req, WEBHOOK_MAX_BODY_BYTES);
       if (!app.verifyWebhook(raw, req.headers["x-hub-signature-256"] as string | undefined)) {
-        throw new HttpError(401, "Surrender AI couldn't verify this webhook. Check the webhook secret, then redeliver it.");
+        throw new HttpError(401, "surrender.AI couldn't verify this webhook. Check the webhook secret, then redeliver it.");
       }
       const event = req.headers["x-github-event"] as string | undefined;
       let payload: unknown = null;
@@ -107,7 +107,7 @@ export function createHandler(options: ServerOptions) {
     }
 
     const origin = req.headers.origin;
-    if (origin && origin !== webOrigin) throw new HttpError(403, "Request blocked. Retry from the local Surrender AI web app.");
+    if (origin && origin !== webOrigin) throw new HttpError(403, "Request blocked. Retry from the local surrender.AI web app.");
 
     const install = /^\/v1\/listings\/([A-Za-z0-9_-]{1,64})\/github\/install-url$/.exec(path);
     if (req.method === "POST" && install) {
@@ -141,7 +141,7 @@ export function createHandler(options: ServerOptions) {
       const claims = open(secret, CONNECTION_PURPOSE, text(body.connection), now());
       if (!claims?.installationId) throw new HttpError(401, "Choose repos on GitHub again.");
       const connection = await app.refresh(claims.installationId);
-      if (!connection) throw new HttpError(404, "Surrender AI's GitHub App was removed. Reinstall it on GitHub.");
+      if (!connection) throw new HttpError(404, "surrender.AI's GitHub App was removed. Reinstall it on GitHub.");
       return { status: 200, body: describe(connection) };
     }
 

@@ -1,4 +1,4 @@
-"""Token counting. Pricing is worked out by Surrender AI after upload, per task, never here."""
+"""Token counting. Pricing is worked out by surrender.AI after upload, per task, never here."""
 
 from __future__ import annotations
 

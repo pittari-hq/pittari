@@ -1,4 +1,4 @@
-"""Canonical RL trace schema for Surrender AI (Apache Parquet).
+"""Canonical RL trace schema for surrender.AI (Apache Parquet).
 
 Five tables are packaged per bundle:
 
