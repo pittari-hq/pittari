@@ -1,4 +1,4 @@
-import { lazy, Suspense, type CSSProperties } from "react";
+import { lazy, Suspense, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { cx, Logo } from "../components/ui";
@@ -11,12 +11,12 @@ const HEADLINE = ["AI will replace you.", "Get paid before it does."];
 /** Each paragraph: plain text, the highlighted part, then anything after it. */
 const MANIFESTO: Array<[string, string, string]> = [
   [
-    "Every time you nudge your agent, correct its work or tell it to fix something, you show what a good answer looks like.",
+    "Every time you nudge your agent, correct its work or tell it to fix something, you're defining what good output looks like.",
     "AI labs want that signal.",
     "",
   ],
   [
-    "surrender.AI turns the coding sessions you already have into",
+    "Turns the coding sessions you already have into",
     "RL tasks you can sell to the labs",
     ".",
   ],
@@ -25,6 +25,39 @@ const MANIFESTO: Array<[string, string, string]> = [
 const METRICS = [
   { value: "156M", label: "tokens uploaded" },
   { value: "$12,199", label: "paid out" },
+];
+
+/** Each symbol is three characters wide, like the logo. */
+const REPO = "</>";
+const ARTICLE = "[=]";
+
+const LINKS = [
+  {
+    symbol: REPO,
+    label: "GitHub",
+    href: "https://github.com/surrender-ai/surrender",
+  },
+  {
+    symbol: ARTICLE,
+    label: "Machines of Loving Grace",
+    href: "https://darioamodei.com/essay/machines-of-loving-grace",
+  },
+  {
+    symbol: ARTICLE,
+    label: "The Adolescence of Technology",
+    href: "https://darioamodei.com/essay/the-adolescence-of-technology",
+  },
+  { symbol: ARTICLE, label: "AI 2027", href: "https://ai-2027.com/" },
+  {
+    symbol: ARTICLE,
+    label: "What comes after AGI?",
+    href: "https://institute.deepmind.com/essays/what-comes-after-agi/",
+  },
+  {
+    symbol: ARTICLE,
+    label: "Gradual Disempowerment",
+    href: "https://arxiv.org/abs/2501.16946",
+  },
 ];
 
 /**
@@ -39,12 +72,22 @@ const SIZES = {
   "--headline":
     "min((100vw - 2 * var(--gutter)) / 13.6, 7svh, max(28px, min(4.1vw, 52px), min(4.1vw, 4.2svh, 80px)))",
   "--text": "max(13.5px, min(1.1svh, 20px))",
+  // From the logo down to the headline, and to the links beside it.
+  "--drop": "clamp(14px, 6.5svh, 120px)",
 } as CSSProperties;
 
 const LINK =
   "text-paper underline decoration-dim underline-offset-4 transition-colors hover:decoration-paper";
 /** Makes a text link tall enough to tap without moving anything around it. */
 const TAP = "-my-2 inline-block py-2";
+
+/** Keeps words readable over the picture without covering it. */
+const SHADOW =
+  "[text-shadow:0_0_14px_rgba(15,16,18,0.95),0_0_3px_rgba(15,16,18,0.8)]";
+
+/** The same for words that sit right on the sunset: a dark edge around each letter, like a film subtitle. */
+const OUTLINE =
+  "[paint-order:stroke_fill] [-webkit-text-stroke:0.4em_var(--color-ink)] [stroke-linejoin:round]";
 
 /** What someone sees at the main address before they sign in. */
 export function LandingPage() {
@@ -74,7 +117,9 @@ export function LandingPage() {
       </header>
 
       {/* The words sit at the top and the picture owns the rest. It all fits one screen. */}
-      <main className="relative z-[1] flex-1 pb-[2svh] pt-[clamp(14px,6.5svh,120px)] [text-shadow:0_0_14px_rgba(15,16,18,0.95),0_0_3px_rgba(15,16,18,0.8)]">
+      <main
+        className={cx("relative z-[1] flex-1 pb-[2svh] pt-(--drop)", SHADOW)}
+      >
         <h1 className="relative z-[1] text-(length:--headline) font-medium leading-[1.1] tracking-[-0.04em] text-paper">
           {HEADLINE[0]}
           <br />
@@ -103,7 +148,7 @@ export function LandingPage() {
               to={START_PATH}
               className="inline-flex h-[max(44px,2.8em)] items-center text-[1.04em] gap-[0.55em] rounded-[0.6em] bg-paper px-[1.4em] font-medium text-ink transition-colors [text-shadow:none] hover:bg-white"
             >
-              Get started
+              Surrender your data
               <ArrowRight className="size-[1.1em]" aria-hidden />
             </Link>
             {/* Small enough that both stay on one line on the narrowest phone. */}
@@ -117,6 +162,8 @@ export function LandingPage() {
           </div>
         </section>
       </main>
+
+      <Links />
 
       <footer className="relative pb-[clamp(12px,3.2svh,48px)] pt-[1svh] text-[0.89em] text-paper/70">
         <div className="relative flex flex-wrap items-center justify-between gap-x-[2em] gap-y-1.5">
@@ -150,5 +197,59 @@ export function LandingPage() {
         </div>
       </footer>
     </div>
+  );
+}
+
+/** Beside the headline on a desktop. Anything narrower gets a button above the footer that opens them. */
+function Links() {
+  const [open, setOpen] = useState(false);
+
+  return (
+    // Reversed, so the list opens upward and the button stays under the thumb.
+    <nav
+      aria-label="Links"
+      className={cx(
+        "relative z-[1] flex flex-col-reverse items-start lg:absolute lg:right-(--gutter) lg:top-[calc(clamp(14px,3.4svh,56px)+1.6em+var(--drop))]",
+        OUTLINE,
+      )}
+    >
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls="landing-links"
+        onClick={() => setOpen(!open)}
+        className="flex min-h-11 items-center gap-[0.9em] text-paper lg:hidden"
+      >
+        <span aria-hidden className="text-fit">
+          {open ? "[x]" : "[+]"}
+        </span>
+        {open ? "Close" : "Links"}
+      </button>
+      <ul
+        id="landing-links"
+        className={cx(
+          "sm:max-lg:grid-cols-2 sm:max-lg:gap-x-[3em] lg:block",
+          open ? "block sm:max-lg:grid" : "hidden",
+        )}
+      >
+        {LINKS.map(({ symbol, label, href }) => (
+          <li key={href}>
+            <a
+              href={href}
+              target="_blank"
+              rel="noreferrer"
+              className="group flex items-baseline gap-[0.9em] py-[0.4em] leading-[1.4] text-paper lg:text-paper/80 lg:transition-colors lg:hover:text-paper"
+            >
+              <span aria-hidden className="text-fit">
+                {symbol}
+              </span>
+              <span className="underline decoration-transparent underline-offset-4 transition-colors group-hover:decoration-paper">
+                {label}
+              </span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </nav>
   );
 }

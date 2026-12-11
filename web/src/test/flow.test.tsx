@@ -945,10 +945,9 @@ describe("portal", () => {
         name: /AI will replace you\.\s*Get paid before it does\./,
       }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Get started" })).toHaveAttribute(
-      "href",
-      "/start",
-    );
+    expect(
+      screen.getByRole("link", { name: "Surrender your data" }),
+    ).toHaveAttribute("href", "/start");
     expect(screen.getByRole("link", { name: "Jason Fan" })).toHaveAttribute(
       "href",
       "https://x.com/thejasonfan",
@@ -957,8 +956,38 @@ describe("portal", () => {
       "Created by Jason Fan, in San Francisco",
     );
 
+    const links = screen.getByRole("navigation", { name: "Links" });
+    const toggle = within(links).getByRole("button", { name: "Links" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(
-      screen.getAllByRole("listitem").map((item) => item.textContent),
+      within(links)
+        .getAllByRole("link")
+        .map((link) => [link.textContent, link.getAttribute("href")]),
+    ).toEqual([
+      ["</>GitHub", "https://github.com/surrender-ai/surrender"],
+      [
+        "[=]Machines of Loving Grace",
+        "https://darioamodei.com/essay/machines-of-loving-grace",
+      ],
+      [
+        "[=]The Adolescence of Technology",
+        "https://darioamodei.com/essay/the-adolescence-of-technology",
+      ],
+      ["[=]AI 2027", "https://ai-2027.com/"],
+      [
+        "[=]What comes after AGI?",
+        "https://institute.deepmind.com/essays/what-comes-after-agi/",
+      ],
+      ["[=]Gradual Disempowerment", "https://arxiv.org/abs/2501.16946"],
+    ]);
+    expect(
+      within(screen.getByRole("main"))
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
     ).toEqual(["156M tokens uploaded", "$12,199 paid out"]);
 
     // The privacy policy opens without an account
@@ -1024,7 +1053,9 @@ describe("portal", () => {
   it("takes someone who signs in to their listings, or to the setup they left", async () => {
     const signIn = async (email: string) => {
       renderAt("/");
-      fireEvent.click(await screen.findByRole("link", { name: "Get started" }));
+      fireEvent.click(
+        await screen.findByRole("link", { name: "Surrender your data" }),
+      );
       fireEvent.click(
         await screen.findByRole("button", { name: "Have an account? Sign in" }),
       );
@@ -1220,7 +1251,7 @@ describe("portal", () => {
   it("has no buyer page", async () => {
     renderAt("/l/surrender-abc123");
     expect(
-      await screen.findByRole("link", { name: "Get started" }),
+      await screen.findByRole("link", { name: "Surrender your data" }),
     ).toBeInTheDocument();
   });
 
