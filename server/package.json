@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "The surrender.AI GitHub App: lets a seller pick repos on GitHub and gives surrender.AI read-only access to them.",
+  "description": "The surrender.AI servers: the hosted upload API, and the GitHub App that lets a seller pick repos.",
   "engines": {
     "node": ">=22.18"
   },
@@ -11,10 +11,19 @@
     "start": "node --watch --watch-preserve-output src/main.ts",
     "github-app": "node src/setup.ts",
     "test": "node --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "esbuild src/lambda.ts --bundle --platform=node --target=node24 --format=esm --minify-syntax --banner:js=\"import{createRequire}from'node:module';const require=createRequire(import.meta.url);\" --outfile=dist/lambda.mjs",
+    "deploy": "./deploy.sh"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/lib-dynamodb": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0"
   }
 }

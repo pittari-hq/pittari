@@ -1,0 +1,218 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  The surrender.AI upload server. The CLI asks the API for addresses to send a bundle to, then
+  sends it straight to a private S3 bucket. This is everything that runs: one API, one function,
+  one bucket and one table.
+
+Parameters:
+  WebUrl:
+    Type: String
+    Default: https://app.surrender.ai
+    Description: Where claim links open.
+  MaxUploadBytes:
+    Type: Number
+    Default: 5368709120
+    Description: The largest one upload can be (5 GB).
+  DailyBytesPerNetwork:
+    Type: Number
+    Default: 21474836480
+    Description: The most one network can upload in a day (20 GB).
+  DailyBytesTotal:
+    Type: Number
+    Default: 214748364800
+    Description: The most everyone together can upload in a day (200 GB). Anyone can start an upload, so this caps the storage bill.
+  ApiDomain:
+    Type: String
+    Default: ""
+    Description: The API's own domain, for example api.surrender.ai. Empty uses the address AWS gives it.
+  CertificateArn:
+    Type: String
+    Default: ""
+    Description: A certificate for ApiDomain, from AWS Certificate Manager in this region.
+
+Conditions:
+  HasDomain: !And
+    - !Not [!Equals [!Ref ApiDomain, ""]]
+    - !Not [!Equals [!Ref CertificateArn, ""]]
+
+Resources:
+  # Holds people's sessions. Nothing here is public, and stack changes never delete it.
+  Uploads:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      # No versioning, on purpose: when someone deletes their data, no old copy stays behind.
+      LifecycleConfiguration:
+        Rules:
+          - Id: delete-parts-of-unfinished-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+          - Id: delete-manifests-of-unfinished-uploads
+            Status: Enabled
+            ExpirationInDays: 8
+            TagFilters:
+              - Key: state
+                Value: unfinished
+
+  UploadsPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Uploads
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: HttpsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource: [!GetAtt Uploads.Arn, !Sub "${Uploads.Arn}/*"]
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # One record per upload: its size, checksum, status and hashes of its tokens. No session text.
+  Records:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+        RecoveryPeriodInDays: 7
+      DeletionProtectionEnabled: true
+
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 20
+        ThrottlingBurstLimit: 50
+
+  Function:
+    Type: AWS::Serverless::Function
+    Properties:
+      Description: Starts, resumes and finishes uploads. Never handles a bundle's contents.
+      CodeUri: dist
+      Handler: lambda.handler
+      Runtime: nodejs24.x
+      Architectures: [arm64]
+      MemorySize: 512
+      Timeout: 29
+      Role: !GetAtt FunctionRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref Logs
+      Environment:
+        Variables:
+          BUCKET: !Ref Uploads
+          TABLE: !Ref Records
+          WEB_URL: !Ref WebUrl
+          MAX_UPLOAD_BYTES: !Ref MaxUploadBytes
+          DAILY_BYTES_PER_NETWORK: !Ref DailyBytesPerNetwork
+          DAILY_BYTES_TOTAL: !Ref DailyBytesTotal
+      Events:
+        Health:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: /health }
+        Start:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: /v1/uploads }
+        Status:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/uploads/{id}" }
+        Parts:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/uploads/{id}/parts" }
+        Complete:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/uploads/{id}/complete" }
+
+  # The server can add uploads but can't read, list or delete them: there is no s3:GetObject,
+  # s3:ListBucket or s3:DeleteObject here. Keep it that way.
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: uploads
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:PutObjectTagging
+                  - s3:DeleteObjectTagging
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub "${Uploads.Arn}/uploads/*"
+              - Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem]
+                Resource: !GetAtt Records.Arn
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+
+  # Upload ids, sizes and kinds of error.
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      RetentionInDays: 30
+
+  Domain:
+    Type: AWS::ApiGatewayV2::DomainName
+    Condition: HasDomain
+    Properties:
+      DomainName: !Ref ApiDomain
+      DomainNameConfigurations:
+        - CertificateArn: !Ref CertificateArn
+          EndpointType: REGIONAL
+          SecurityPolicy: TLS_1_2
+
+  DomainMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasDomain
+    Properties:
+      ApiId: !Ref Api
+      DomainName: !Ref Domain
+      Stage: !Ref ApiApiGatewayDefaultStage
+
+Outputs:
+  ApiUrl:
+    Description: Set SURRENDER_API_URL to this to try the server with the CLI.
+    Value: !GetAtt Api.ApiEndpoint
+  Bucket:
+    Description: Where uploads are kept.
+    Value: !Ref Uploads
+  DomainTarget:
+    Condition: HasDomain
+    Description: Point a CNAME record for ApiDomain here.
+    Value: !GetAtt Domain.RegionalDomainName

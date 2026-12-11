@@ -1,6 +1,6 @@
 # API contract
 
-There is no backend in this repo yet, apart from the GitHub App client in [`server/`](../server). This page is the contract the CLI ([`cli/src/surrender/client.py`](../cli/src/surrender/client.py)) and the web app ([`web/src/api/awsHttpBackend.ts`](../web/src/api/awsHttpBackend.ts)) are written against, so a backend can be built to it. The types are in [`web/src/api/types.ts`](../web/src/api/types.ts).
+The hosted server in [`server/`](../server) implements [Upload (CLI)](#upload-cli). The other sections aren't built yet, apart from the GitHub App client. This page is the contract the CLI ([`cli/src/surrender/client.py`](../cli/src/surrender/client.py)) and the web app ([`web/src/api/awsHttpBackend.ts`](../web/src/api/awsHttpBackend.ts)) are written against. The types are in [`web/src/api/types.ts`](../web/src/api/types.ts).
 
 Scope: the seller side, from upload to a ready listing. There is no buyer-facing API. Buyers never reach a seller, or a listing, through this API.
 
@@ -54,7 +54,7 @@ Starts an upload and creates an unclaimed listing. No account is needed.
 }
 ```
 
-`uploadToken` authorizes only this upload. `claimUrl` is the link the CLI prints when the upload finishes, so it must open the web app (`app.surrender.ai`). `claimToken` must be unguessable: whoever opens `claimUrl` first and signs in owns the listing. Rate-limit this endpoint and cap `sizeBytes`.
+`uploadToken` authorizes only this upload. `claimUrl` is the link the CLI prints when the upload finishes, so it must open the web app (`app.surrender.ai`). `claimToken` must be unguessable: whoever opens `claimUrl` first and signs in owns the listing. An upload over the size limit gets HTTP 413, and one over the daily limit gets 429.
 
 ### `POST /v1/uploads/{uploadId}/parts`
 
@@ -66,7 +66,7 @@ Starts an upload and creates an unclaimed listing. No account is needed.
 { "urls": { "1": "https://…", "2": "https://…", "3": "https://…" } }
 ```
 
-Presigned `UploadPart` URLs. The CLI PUTs each part's bytes and keeps the `ETag` response header. It asks for at most 10 URLs at a time, and asks again for a part whose URL has expired (HTTP 403).
+Presigned `UploadPart` URLs. The CLI PUTs each part's bytes and keeps the `ETag` response header. Each URL accepts only the exact length of its part. The CLI asks for at most 10 URLs at a time (the server allows 100), and asks again for a part whose URL has expired (HTTP 403).
 
 ### `GET /v1/uploads/{uploadId}`
 
@@ -78,7 +78,7 @@ Presigned `UploadPart` URLs. The CLI PUTs each part's bytes and keeps the `ETag`
 }
 ```
 
-Called when the CLI resumes. `status` is `uploading`, `complete`, `aborted` or `expired`. For `aborted`, `expired`, or HTTP 403/404/410 the CLI starts a new upload.
+Called when the CLI resumes. `status` is `uploading`, `complete`, `aborted` or `expired`. A `complete` upload lists every part with an empty `etag`, so a CLI that missed the last reply sends nothing again. For `aborted`, `expired`, or HTTP 403/404/410 the CLI starts a new upload.
 
 ### `POST /v1/uploads/{uploadId}/complete`
 
@@ -90,13 +90,13 @@ Called when the CLI resumes. `status` is `uploading`, `complete`, `aborted` or `
 }
 ```
 
-Completes the multipart upload. Verify the object's size and SHA-256 against the request before marking the listing as uploaded, and do not trust the manifest's counts: recompute them from the bundle.
+Completes the multipart upload once every part is there with the right length and ETag. It can be called again safely. The server has no permission to read a bundle, so it checks the size but not the SHA-256, which it saves on the object as `sha256` metadata. Compare it before using a bundle, and do not trust the manifest's counts: recompute them from the bundle.
 
 ### What the CLI does on failure
 
 - Retries network errors and HTTP 408, 425, 429, 500, 502, 503, 504 up to 6 times with exponential backoff and jitter.
 - Saves each finished part's ETag to `~/.local/state/surrender/uploads/<sha>.json` (mode `0600`). Running `surrender upload` again continues that upload instead of scanning again. `--fresh` starts over.
-- Abort incomplete multipart uploads with an S3 lifecycle rule (for example after 7 days).
+- An upload that isn't finished within 7 days expires, and what arrived is deleted.
 
 ## Accounts and claiming (web)
 

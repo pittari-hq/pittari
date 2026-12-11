@@ -1,4 +1,4 @@
-.PHONY: help setup setup-cli setup-web setup-server install-cli test test-cli test-web test-server lint build-web dev-web github-app dev-server dev-github clean
+.PHONY: help setup setup-cli setup-web setup-server install-cli test test-cli test-web test-server lint build-web dev-web github-app dev-server dev-github deploy-server clean
 
 PYTHON ?= python3
 VENV := cli/.venv
@@ -15,8 +15,9 @@ help:
 	@echo "  make test         Run the CLI, web and server test suites"
 	@echo "  make test-cli     Run CLI unit and integration tests"
 	@echo "  make test-web     Run Web unit tests and TypeScript typecheck"
-	@echo "  make test-server  Run GitHub App server tests and TypeScript typecheck"
+	@echo "  make test-server  Run server tests and TypeScript typecheck"
 	@echo "  make build-web    Build production web assets"
+	@echo "  make deploy-server  Put the upload server on AWS, or update it"
 	@echo "  make clean        Remove local build artifacts"
 
 setup: setup-cli setup-web setup-server
@@ -65,5 +66,9 @@ test-server:
 build-web:
 	cd web && npm run build
 
+# Asks before it changes anything. ARGS="ApiDomain=api.example.com CertificateArn=..." sets a domain.
+deploy-server:
+	cd server && npm run --silent deploy -- $(ARGS)
+
 clean:
-	rm -rf cli/build cli/dist cli/src/*.egg-info web/dist
+	rm -rf cli/build cli/dist cli/src/*.egg-info web/dist server/dist

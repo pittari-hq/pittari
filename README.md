@@ -1,12 +1,14 @@
-# surrender.AI
+# \o/ surrender.AI
 
-surrender.AI turns your AI coding sessions and the GitHub repos you choose into redacted tasks that AI labs license to train and test their models. You keep 80% of what buyers pay for your tasks.
+surrender.AI turns your AI coding sessions and the GitHub repos you choose into redacted tasks that AI labs license to train and test their models.
 
-This repo holds the open-source CLI that finds and uploads your sessions, and the web app where you choose repos and see your listing.
+You get a $5 advance for each task, plus 80% of what buyers ultimately pay. I keep 20% to cover the cost of turning sessions and code into tasks, negotiating with buyers, and processing payouts.
+
+This repo holds the open-source CLI that finds and uploads your sessions, the server that receives them, and the web app where you choose repos and see your listing.
 
 ## Status
 
-The CLI, the web app and the GitHub App client are here. The rest of the backend is not built yet: the upload API, redaction and task building exist only as a contract in [docs/AWS_INTEGRATION.md](docs/AWS_INTEGRATION.md). In development the web app runs on a mock that keeps demo data in your browser.
+The CLI, the web app, the GitHub App client and the upload server are here. [server/README.md](server/README.md) shows what happens to an upload and who can read it. The hosted service isn't live yet. Accounts and listings exist only as a contract in [docs/AWS_INTEGRATION.md](docs/AWS_INTEGRATION.md). Redaction and task building aren't part of this repo. In development the web app runs on a mock that keeps demo data in your browser.
 
 ## Use it
 
@@ -100,7 +102,7 @@ The bundle format is in [docs/BUNDLE_SPEC.md](docs/BUNDLE_SPEC.md).
 
 ## How selling works
 
-- You get 80% of what a buyer pays for your tasks, within 7 days of the sale. surrender.AI keeps 20%.
+- Your 80% is paid within 7 days of the sale.
 - Every task starts unlisted. Turn on its "Listed" switch to let surrender.AI show buyers a redacted sample and license the redacted task. Turn it off to stop new previews and licenses.
 - Buyers sign with surrender.AI. surrender.AI never puts you in contact with buyers or gives them your name, email or GitHub username.
 - You can delete any project and its tasks, or your whole account, at any time. Buyers keep licenses they already hold.
