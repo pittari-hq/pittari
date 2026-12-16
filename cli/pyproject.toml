@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pittari"
-version = "0.2.0"
+version = "0.3.0"
 description = "Get a quote for what the work you've done with AI coding agents could be worth as RL tasks. Runs on your own computer."
 readme = "README.md"
 license = "MIT"
