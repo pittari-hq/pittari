@@ -1,6 +1,6 @@
 # Pittari server
 
-This server handles accounts for the web app, task definitions and uploads from the `pittari` CLI, and buyers' requests from the first message to the payment. It's public so you can check what happens to your data. It runs on AWS Lambda behind API Gateway and uses one S3 bucket and one DynamoDB table.
+This server handles accounts for the web app, task scorecards and uploads from the `pittari` CLI, and buyers' requests from the first message to the payment. It's public so you can check what happens to your data. It runs on AWS Lambda behind API Gateway and uses one S3 bucket and one DynamoDB table.
 
 ## What happens to an upload
 
@@ -9,24 +9,24 @@ This server handles accounts for the web app, task definitions and uploads from 
 3. The server returns temporary, presigned S3 URLs. The CLI uses them to send the bundle, which holds your session text, straight to the private bucket.
 4. Once every part has arrived, the server marks the upload complete, and it belongs to the account the CLI is signed in to. An upload sent for a buyer's request (`pittari upload --request`) belongs to the task's owner.
 5. A CLI from before sign-in prints a link instead. The first account to continue from that link owns the upload, and no other account can claim it. After that, the link shows only counts.
-6. Pittari then checks it. A separate function, the verifier, reads the bundle, scores each task with the CLI's own code and judges a buyer's criteria. To do that it sends Anthropic an outline of each session and the code's changes. If a session matches its task definition, the definition gets the verifier's numbers and the Verified mark.
+6. Pittari then checks it. A separate function, the verifier, reads the bundle, scores each task with the CLI's own code and judges a buyer's criteria. To do that it sends Anthropic an outline of each session and the code's changes. If a session matches its task scorecard, the scorecard gets the verifier's numbers and the Verified mark.
 
 An upload is never shown to a buyer. A buyer receives one only after you accept their offer and they pay, and then from Pittari's team, who review it and remove the secrets and personal details they find.
 
-## What happens to a task definition
+## What happens to a task scorecard
 
-A task definition is a short summary of one piece of work, made by the CLI on your computer. It holds no code and no session text. The fields are in [`docs/TASK_DEFINITION.md`](../docs/TASK_DEFINITION.md).
+A task scorecard is a short summary of one piece of work, made by the CLI on your computer. It holds no code and no session text. The fields are in [`docs/TASK_SCORECARD.md`](../docs/TASK_SCORECARD.md).
 
-1. The CLI sends up to 20 definitions. No account is needed. The server checks every field and keeps only the ones in that file. A definition that breaks a rule is refused.
-2. The server returns a link. Until an account claims it, anyone with the link can read the definitions. After 7 days the link expires, and definitions nobody claimed are deleted.
-3. The first account to sign in and claim the definitions owns them, and the link expires: it works once. From then on the definitions are public: each has its own page, and your profile lists your definitions.
-4. You can delete a definition. It leaves its page and your profile at once, and its unpaid requests are deleted with it.
+1. The CLI sends up to 20 scorecards. No account is needed. The server checks every field and keeps only the ones in that file. A scorecard that breaks a rule is refused.
+2. The server returns a link. Until an account claims it, anyone with the link can read the scorecards. After 7 days the link expires, and scorecards nobody claimed are deleted.
+3. The first account to sign in and claim the scorecards owns them, and the link expires: it works once. From then on the scorecards are public: each has its own page, and your profile lists your scorecards.
+4. You can delete a scorecard. It leaves its page and your profile at once, and its unpaid requests are deleted with it.
 
-Every definition the CLI sends is stored with `verified: false`, whatever it said. Only the verifier's report on an upload changes that.
+Every scorecard the CLI sends is stored with `verified: false`, whatever it said. Only the verifier's report on an upload changes that.
 
 ## What happens to a request
 
-1. A buyer fills in what they need and what they offer on a definition's page. The server keeps their name, email address, criteria, offer and message, and emails them a link.
+1. A buyer fills in what they need and what they offer on a scorecard's page. The server keeps their name, email address, criteria, offer and message, and emails them a link.
 2. When they open the link, the request is live, and you get an email if your address is confirmed. A request nobody confirms is deleted after 48 hours.
 3. You check the task on your machine with `pittari check`, change the project if you want to, and upload it. The verifier's answers appear on the request. Only you see them.
 4. You accept or decline. Accepting shares the answers (met or not met, no reasons) with that buyer and lets them pay. It is also your approval to send them the upload once they have paid.
@@ -56,10 +56,10 @@ Downloading a bundle to send to a buyer takes separate read access in Pittari's 
 | :--- | :--- | :--- |
 | Bundle and manifest of a finished upload | S3, encrypted, no public access | Until deleted |
 | Size, checksum, status, dates, CLI version and token hashes of a finished upload, plus its session, token and file counts, agents, project names and repo remote URLs | DynamoDB | Until deleted |
-| Your email address, username, name, password hash or Google account ID, profile ID, sign-up date, which uploads and task definitions are yours, and when you finished the tutorial and accepted each version of the agreements | DynamoDB | Until deleted |
-| Unclaimed task definitions and a hash of their claim token | DynamoDB | 7 days |
-| Your task definitions, and when each arrived | DynamoDB | Until you delete them |
-| The name, email address, criteria, offer and message of each request about a definition, up to 50 per definition, with the verifier's answers and the dates it was accepted, paid, delivered and paid out | DynamoDB | Until you delete the definition, or 48 hours if the buyer never confirms it. A paid request is kept |
+| Your email address, username, name, password hash or Google account ID, profile ID, sign-up date, which uploads and task scorecards are yours, and when you finished the tutorial and accepted each version of the agreements | DynamoDB | Until deleted |
+| Unclaimed task scorecards and a hash of their claim token | DynamoDB | 7 days |
+| Your task scorecards, and when each arrived | DynamoDB | Until you delete them |
+| The name, email address, criteria, offer and message of each request about a scorecard, up to 50 per scorecard, with the verifier's answers and the dates it was accepted, paid, delivered and paid out | DynamoDB | Until you delete the scorecard, or 48 hours if the buyer never confirms it. A paid request is kept |
 | What the verifier found for an upload: which tasks matched, and met or not met for a request's criteria | DynamoDB | With the upload |
 | A hash of the link sent to confirm an email address | DynamoDB | 24 hours |
 | The IDs of paid sales not yet delivered or paid out, and of accounts that asked for their data to be deleted | DynamoDB | Until done |
@@ -70,14 +70,14 @@ Downloading a bundle to send to a buyer takes separate read access in Pittari's 
 | Hashes of your IP address and email address, each with a count of sign-in tries | DynamoDB | Up to 1 hour |
 | A hash of your IP address, with a count of the CLI sign-ins it started that hour | DynamoDB | Up to 1 hour |
 | An unfinished upload | S3 and DynamoDB | 8 days |
-| An upload whose task definitions all came again in a newer upload | S3 and DynamoDB | 1 day after the newer one belongs to your account |
+| An upload whose task scorecards all came again in a newer upload | S3 and DynamoDB | 1 day after the newer one belongs to your account |
 | A SHA-256 hash of your IP address and the date, with that day's upload total | DynamoDB | 2 days |
-| A hash of your IP address, with a count of the definition calls or requests it sent that hour | DynamoDB | Up to 1 hour |
-| Upload, account, definition and request IDs, sizes, counts, offer amounts, CLI versions, whether you signed up with Google, and error types. Never a name, an email address or anything a buyer wrote | CloudWatch logs | 30 days |
+| A hash of your IP address, with a count of the scorecard calls or requests it sent that hour | DynamoDB | Up to 1 hour |
+| Upload, account, scorecard and request IDs, sizes, counts, offer amounts, CLI versions, whether you signed up with Google, and error types. Never a name, an email address or anything a buyer wrote | CloudWatch logs | 30 days |
 
 AWS usually deletes expired items within a few days. DynamoDB backups hold deleted records for up to 7 days after that.
 
-When you delete a task definition, the server empties the definition and its requests right away, and DynamoDB clears the empty records later. Backups can hold earlier copies for up to 7 days.
+When you delete a task scorecard, the server empties the scorecard and its requests right away, and DynamoDB clears the empty records later. Backups can hold earlier copies for up to 7 days.
 
 When you ask for your data to be deleted (Settings, Request data deletion), Pittari's team deletes your uploads within 30 days. Deleting your account deletes them too. Either way the files leave S3 a day later.
 
@@ -89,7 +89,7 @@ Email is sent through Resend, payments are taken by Stripe, and the server never
 | :--- | :--- |
 | [`src/uploads.ts`](src/uploads.ts) | The upload API's rules |
 | [`src/accounts.ts`](src/accounts.ts) | The rules for accounts and claiming uploads |
-| [`src/cards.ts`](src/cards.ts) | The rules for task definitions and their public pages |
+| [`src/cards.ts`](src/cards.ts) | The rules for task scorecards and their public pages |
 | [`src/requests.ts`](src/requests.ts) | The rules for a buyer's request: confirming, accepting, paying |
 | [`src/verification.ts`](src/verification.ts), [`verifier/`](verifier) | Starting Pittari's check of an upload and taking its report, and the function that does the check |
 | [`src/email.ts`](src/email.ts), [`src/payments.ts`](src/payments.ts) | Every email the server sends, and Stripe |
@@ -124,7 +124,7 @@ make deploy-server ARGS="ApiDomain=api.example.com CertificateArn=arn:aws:acm:..
 
 Anyone can start an upload without an account. The limits are 5 GB per upload, 20 GB a day per IP address (per /64 for IPv6) and 200 GB a day overall. You can change them in `template.yaml`.
 
-Anyone can send task definitions without an account too. The limits are 20 definitions and 100 KB per call, 30 calls an hour per IP address and 50,000 calls a day overall. An account holds up to 100 definitions. These limits are at the top of `src/cards.ts`. A buyer can send 10 requests an hour per IP address and 5 a day to one email address, and a definition holds up to 50 requests. Those are at the top of `src/requests.ts`.
+Anyone can send task scorecards without an account too. The limits are 20 scorecards and 100 KB per call, 30 calls an hour per IP address and 50,000 calls a day overall. An account holds up to 100 scorecards. These limits are at the top of `src/cards.ts`. A buyer can send 10 requests an hour per IP address and 5 a day to one email address, and a scorecard holds up to 50 requests. Those are at the top of `src/requests.ts`.
 
 ### Turn on Google sign-in
 

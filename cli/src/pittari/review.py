@@ -167,7 +167,7 @@ def _rule_title(first_prompt: str) -> str:
 
 
 def by_rules(o: Outline) -> Review:
-    """Answer from word patterns alone. Rough, and the definition says so. Rules can't write acceptance criteria."""
+    """Answer from word patterns alone. Rough, and the scorecard says so. Rules can't write acceptance criteria."""
     follow_ups = o.prompts[1:]
     bugs = sum(1 for p in follow_ups if _BUG_RE.search(p))
     corrections = sum(1 for p in follow_ups if not _BUG_RE.search(p) and S.is_correction_message(p))

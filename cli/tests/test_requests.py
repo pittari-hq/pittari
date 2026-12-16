@@ -388,7 +388,7 @@ def test_a_request_upload_as_json_holds_the_result_and_no_token_or_claim(saved: 
 def test_a_request_finds_its_session_after_a_later_quote_replaced_the_definition(saved: Path, repo: dict, tmp_path: Path, capsys):
     card = definition()
     for path in (config.load().out.parent / "tasks").iterdir():
-        path.unlink()  # what a later quote does to the definitions saved before it
+        path.unlink()  # what a later quote does to the scorecards saved before it
     capsys.readouterr()
     with FakeApi(part_size=4096) as api:
         ask_for(api, card)
@@ -396,7 +396,7 @@ def test_a_request_finds_its_session_after_a_later_quote_replaced_the_definition
         assert run("upload", "--request", RQ, "--yes", "--api-url", api.url, *source(saved)) == 0
         files, [task] = unpack(api.completed), api.manifest["tasks"]
     assert task["id"] == card["id"] and task["fingerprint"] == card["fingerprint"] and task["sessionMatches"] is True
-    assert not [name for name in files if name.startswith("task-definitions/")]  # there is no saved definition to send
+    assert not [name for name in files if name.startswith("task-definitions/")]  # there is no saved scorecard to send
     assert f"✓ Verified · {card['task']['title']}" in " ".join(capsys.readouterr().out.split())
 
 

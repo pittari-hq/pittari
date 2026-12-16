@@ -1,6 +1,6 @@
 """Pittari's verifier, as a Lambda function. The only code that reads an upload.
 
-The server starts it with a job: one upload, the task definitions its owner holds in it, and
+The server starts it with a job: one upload, the task scorecards its owner holds in it, and
 maybe a buyer's request. It fetches that one bundle, confirms it is the file that was uploaded,
 unpacks it, checks it with `pittari.verify`, and hands the report to the API function. Whatever
 goes wrong, a report is sent: one with a `problem` the person who uploaded can read.

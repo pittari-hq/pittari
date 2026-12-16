@@ -309,7 +309,7 @@ test("a report changes only what its upload holds, once, and never on anyone's s
   // A session that doesn't match, a bundle that can't be read, and answers of the wrong length.
   const second = await t.upload(id);
   await t.verified(second.uploadId, [true, true], {
-    tasks: [{ cardId: CARD.id, fingerprint: CARD.fingerprint, problem: "This isn't the session the task definition came from." }],
+    tasks: [{ cardId: CARD.id, fingerprint: CARD.fingerprint, problem: "This isn't the session the task scorecard came from." }],
   });
   assert.equal(t.records.get(second.uploadId)!.verification!.tasks![0].verified, false);
   const third = await t.upload(id);
@@ -324,7 +324,7 @@ test("a report changes only what its upload holds, once, and never on anyone's s
   assert.equal(t.requests.get(id)!.checks, undefined);
 });
 
-test("a claimed upload is checked too, and sending the task definition again takes the mark off", async () => {
+test("a claimed upload is checked too, and sending the task scorecard again takes the mark off", async () => {
   const t = await selling();
   const { uploadId, started } = await t.upload();
   assert.equal(t.jobs.length, 0);
@@ -465,7 +465,7 @@ test("the founder sees paid sales, marks them delivered and paid out, and the se
   assert.equal((await t.call("GET", `/v1/public/requests/${t.token}`)).body.status, "delivered");
   const paidOut = await t.call("POST", `/v1/admin/requests/${t.id}/paid-out`, undefined, t.founder);
   assert.equal(paidOut.body.paidOutAt, "2026-12-15T12:00:00.000Z");
-  assert.equal(t.mailTo(SAM).email!.subject, "Paid out: $1,200");
+  assert.equal(t.mailTo(SAM).email!.subject, `Payout sent for "${CARD.task.title}"`);
   const [mine] = (await t.call("GET", `/v1/cards/${CARD.id}/requests`, undefined, t.sam)).body;
   assert.equal(mine.status, "paid_out");
   // Done on both counts, it leaves the queue. Doing a step twice sends nothing more.
@@ -511,7 +511,7 @@ test("asking for data deletion files one request, which the founder carries out"
   assert.equal((await t.call("POST", `/v1/admin/deletions/${owner.id}/done`, undefined, t.sam)).status, 404);
   assert.equal((await t.call("POST", `/v1/admin/deletions/${owner.id}/done`, undefined, founder)).status, 200);
 
-  // The files are marked for deletion, the mark they earned is gone, and the task definition stays.
+  // The files are marked for deletion, the mark they earned is gone, and the task scorecard stays.
   assert.deepEqual(t.retired, [t.uploadId]);
   assert.equal(t.cards.get(CARD.id)!.card.verified, false);
   assert.equal(t.mailTo(SAM).email!.subject, "Your uploaded sessions and code were deleted");

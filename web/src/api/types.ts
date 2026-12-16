@@ -7,8 +7,8 @@ import type {
 
 /**
  * The API contract. MockBackend (dev and tests) and AwsHttpBackend (production) both
- * implement PittariApi. A task definition and the calls that carry it follow
- * docs/TASK_DEFINITION.md. In code a task definition is still called a card.
+ * implement PittariApi. A task scorecard and the calls that carry it follow
+ * docs/TASK_SCORECARD.md. In code a task scorecard is still called a card.
  */
 
 /** 3 to 20 lowercase letters, digits and hyphens, starting with a letter or digit. */
@@ -20,7 +20,7 @@ export interface User {
   profileId: string;
   email: string;
   /**
-   * Shown on the profile and on every task definition. No two accounts share one. Null
+   * Shown on the profile and on every task scorecard. No two accounts share one. Null
    * until chosen: an account made with Google, or from before usernames, picks one next.
    */
   username: string | null;
@@ -165,7 +165,7 @@ export interface RequestCriterion {
 /** A request as the buyer sees it, on the page their emailed link opens. */
 export interface BuyerRequest {
   title: string;
-  /** Null once the task definition is gone. */
+  /** Null once the task scorecard is gone. */
   cardId: string | null;
   /** The seller's public name. */
   seller: string;
@@ -268,7 +268,7 @@ export interface PolicyAcceptance {
 
 export type BountySubmissionStatus = "in_review" | "accepted" | "rejected";
 
-/** One of the person's own task definitions, put forward for a bounty. */
+/** One of the person's own task scorecards, put forward for a bounty. */
 export interface BountySubmission {
   cardId: string;
   cardTitle: string;
@@ -278,7 +278,7 @@ export interface BountySubmission {
 
 /**
  * A frontier task Pittari posts for anyone to take on. The person submits the task
- * definition for the work that answers it.
+ * scorecard for the work that answers it.
  */
 export interface Bounty {
   id: string;
@@ -383,7 +383,7 @@ export interface PittariApi {
 
   listBounties(): Promise<Bounty[]>;
   getBounty(bountyId: string): Promise<Bounty>;
-  /** Put one of the caller's task definitions forward for this bounty. Replaces an earlier one still in review. */
+  /** Put one of the caller's task scorecards forward for this bounty. Replaces an earlier one still in review. */
   submitBountyCard(bountyId: string, cardId: string): Promise<Bounty>;
   withdrawBountySubmission(bountyId: string): Promise<Bounty>;
 

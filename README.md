@@ -1,14 +1,14 @@
 # Pittari
 
-Pittari analyzes the work you've done with AI coding agents and gives you a quote for what it could be worth as RL tasks. For each task, the quote holds a task definition: what you asked for, which agent and model tried it, how hard it was for the model, and an estimated value range.
+Pittari analyzes the work you've done with AI coding agents and gives you a quote for what it could be worth as RL tasks. For each task, the quote holds a task scorecard: what you asked for, which agent and model tried it, how hard it was for the model, and an estimated value range.
 
-The CLI runs on your computer and saves the result as JSON. Once pittari.com is live, you'll be able to add your task definitions to a profile where buyers can request them. Your code and your sessions stay on your computer unless you run `pittari upload`.
+The CLI runs on your computer and saves the result as JSON. Once pittari.com is live, you'll be able to add your task scorecards to a profile where buyers can request them. Your code and your sessions stay on your computer unless you run `pittari upload`.
 
-This repo holds the open-source CLI, the server that stores the task definitions you choose to upload, and the web app that shows your profile.
+This repo holds the open-source CLI, the server that stores the task scorecards you choose to upload, and the web app that shows your profile.
 
 ## Status
 
-The CLI, the web app and the server for accounts and uploaded task definitions are here. The hosted service isn't live yet. In development the web app runs on a mock that keeps demo data in your browser.
+The CLI, the web app and the server for accounts and uploaded task scorecards are here. The hosted service isn't live yet. In development the web app runs on a mock that keeps demo data in your browser.
 
 ## Use it
 
@@ -32,9 +32,9 @@ pittari quote --review none --no-upload
 
 | Command | What it does |
 | :--- | :--- |
-| `pittari` | Get your quote, then ask whether to add the task definitions to your profile |
-| `pittari quote` | The same. `--limit 10` keeps up to 10 task definitions. `--no-upload` skips the upload question. `--json` prints the quote as JSON |
-| `pittari continue` | Add your saved task definitions to a profile on pittari.com |
+| `pittari` | Get your quote, then ask whether to add the task scorecards to your profile |
+| `pittari quote` | The same. `--limit 10` keeps up to 10 task scorecards. `--no-upload` skips the upload question. `--json` prints the quote as JSON |
+| `pittari continue` | Add your saved task scorecards to a profile on pittari.com |
 | `pittari check rq_…` | Check your work against a buyer's request, on your computer. Nothing goes to Pittari |
 | `pittari upload` | Sign in, then send each task's sessions and code so Pittari can verify it. `--request rq_…` sends only the task a buyer asked for |
 | `pittari logout` | Sign out on this computer |
@@ -46,9 +46,9 @@ pittari quote --review none --no-upload
 
 Useful flags: `--tool cursor` reads one tool only. `--review none` uses built-in rules and no agent. `--review claude-code`, `codex`, `cursor-cli`, `gemini-cli` or `copilot-cli` uses that agent without asking. `--out DIR` saves the JSON somewhere else. `upload --local-preview` uploads nothing and makes a preview link for your local web app.
 
-Without a terminal, `pittari` runs `scan` and saves nothing. A script or an agent can run `pittari quote --json`, which uses built-in rules unless you name a reviewer. `pittari continue --yes` then uploads the saved task definitions without asking.
+Without a terminal, `pittari` runs `scan` and saves nothing. A script or an agent can run `pittari quote --json`, which uses built-in rules unless you name a reviewer. `pittari continue --yes` then uploads the saved task scorecards without asking.
 
-## What's in a task definition
+## What's in a task scorecard
 
 - **The task.** A title and a sentence about what you wanted built or fixed.
 - **Acceptance criteria.** A coding agent lists up to 12 things the finished work had to do. If you use built-in rules alone, the list is empty.
@@ -59,7 +59,7 @@ Without a terminal, `pittari` runs `scan` and saves nothing. A script or an agen
 - **The work.** Lines added and removed, files touched and commits.
 - **Estimated value.** A range for what the task might sell for. It's an estimate, never an offer. If the task matches a bounty, the bounty's name appears with the task.
 
-The full JSON format is in [docs/TASK_DEFINITION.md](docs/TASK_DEFINITION.md).
+The full JSON format is in [docs/TASK_SCORECARD.md](docs/TASK_SCORECARD.md).
 
 ## How a session is analyzed
 
@@ -72,11 +72,11 @@ The CLI reviews three sessions for each one it keeps. It counts a session once e
 
 ## What goes to pittari.com
 
-The CLI uploads your task definitions to pittari.com only if you say yes. The upload includes only the fields in [the JSON format](docs/TASK_DEFINITION.md). Before you upload, check each task definition for private details, including the title, summary and acceptance criteria.
+The CLI uploads your task scorecards to pittari.com only if you say yes. The upload includes only the fields in [the JSON format](docs/TASK_SCORECARD.md). Before you upload, check each task scorecard for private details, including the title, summary and acceptance criteria.
 
 Each time it runs, the CLI asks pittari.com for the latest scoring rubric and the open bounties. The request includes no session data. If the request fails or the CLI can't read the reply, it uses its bundled rubric and no bounties.
 
-A task definition from the CLI is marked "Self-reported". Each one includes a fingerprint of its session, which can't be turned back into the session. To get the "Verified" mark, run `pittari upload`. It shows a link to sign in, then sends each task's sessions and code, so Pittari can score them itself. Before the upload, the CLI removes the secrets it recognizes from the sessions and the code, including the git history, on your computer. It can miss some. Each upload is private to Pittari. A buyer gets a task's sessions and code only if you accept their offer for that task and they pay.
+A task scorecard from the CLI is marked "Self-reported". Each one includes a fingerprint of its session, which can't be turned back into the session. To get the "Verified" mark, run `pittari upload`. It shows a link to sign in, then sends each task's sessions and code, so Pittari can score them itself. Before the upload, the CLI removes the secrets it recognizes from the sessions and the code, including the git history, on your computer. It can miss some. Each upload is private to Pittari. A buyer gets a task's sessions and code only if you accept their offer for that task and they pay.
 
 ## Supported tools
 
@@ -143,7 +143,7 @@ make test
 make dev-web
 ```
 
-The web app opens at http://localhost:5173 on the mock backend. To see your own task definitions in it with no server, run `pittari continue --local-preview` and open the link it prints. While the web app is running, the CLI hands it the tasks and the link is short. Otherwise the link carries the tasks itself.
+The web app opens at http://localhost:5173 on the mock backend. To see your own task scorecards in it with no server, run `pittari continue --local-preview` and open the link it prints. While the web app is running, the CLI hands it the tasks and the link is short. Otherwise the link carries the tasks itself.
 
 Production builds use `VITE_API_MODE=aws` and `VITE_API_BASE_URL`, and never fall back to the mock. The server in [`server/`](server) needs Node 22.18 or later.
 

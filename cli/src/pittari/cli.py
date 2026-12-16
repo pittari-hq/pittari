@@ -468,7 +468,7 @@ def _count(n: int | None) -> str:
 
 @dataclass
 class _Upload:
-    """One bundle: a repo's task definitions with their sessions and code, or one task that had no repo."""
+    """One bundle: a repo's task scorecards with their sessions and code, or one task that had no repo."""
 
     name: str
     art: packager.BundleArtifact
@@ -489,13 +489,13 @@ class _Upload:
 
 
 def _render_tasks(sent: list[_Upload], title: str) -> None:
-    """One row per task definition: what went with it."""
+    """One row per task scorecard: what went with it."""
     rows = [t for up in sent if up.prepared for t in up.prepared.tasks]
     if not rows:
         return
     table = Table(box=box.SIMPLE_HEAD, header_style="dim", padding=(0, 1), title_justify="left")
     table.title = Text(f"{title} · {_size(sum(up.art.size_bytes for up in sent))}", style="bold")
-    table.add_column("Task definition", ratio=1)
+    table.add_column("Task scorecard", ratio=1)
     for name in ("Sessions", "Commits", "Pull requests"):
         table.add_column(name, justify="right", no_wrap=True)
     for t in rows:
@@ -555,7 +555,7 @@ def _bundle_path(cfg, args, request_id: str | None, key: str, n: int) -> Path:
 
 
 def _packed(cfg, args, saved: list[dict], request_id: str | None) -> Iterator[_Upload]:
-    """Read the sessions of these task definitions once, then pack each repo's as it is ready.
+    """Read the sessions of these task scorecards once, then pack each repo's as it is ready.
 
     For a buyer's request, `request_id`, the code runs up to the commit the checkout is on now.
     """
@@ -675,12 +675,12 @@ def cmd_upload(args) -> int:
 
     saved = cards.load_all(_tasks_dir(cfg, args))
     if req:
-        # The definition the buyer saw. A later quote may have replaced it here; the request still names it.
+        # The scorecard the buyer saw. A later quote may have replaced it here; the request still names it.
         saved = [c for c in saved if c["id"] == req["cardId"] and c.get("fingerprint") == req.get("fingerprint")] or [_stand_in(req)]
     if args.task:
         unknown = set(args.task) - {card["id"] for card in saved}
         if unknown:
-            raise ValueError(f"No saved task definition with the id {sorted(unknown)[0]}.")
+            raise ValueError(f"No saved task scorecard with the id {sorted(unknown)[0]}.")
         saved = [card for card in saved if card["id"] in set(args.task)]
     if not saved:
         err.print("Nothing to upload yet. Run [bold]pittari[/bold] to get a quote first.")
@@ -819,7 +819,7 @@ def cmd_logout(args) -> int:
 
 MARKS = {True: "[green]✓[/green]", False: "[red]✗[/red]", None: "[yellow]?[/yellow]"}
 # Pittari's check takes minutes and carries on whether or not anyone waits for it.
-STILL_VERIFYING = "[yellow]![/yellow] Still verifying [dim]· the result will be with your task definition on pittari.com[/dim]"
+STILL_VERIFYING = "[yellow]![/yellow] Still verifying [dim]· the result will be with your task scorecard on pittari.com[/dim]"
 
 
 def _request(cfg, request_id: str) -> dict | None:
@@ -833,12 +833,12 @@ def _request(cfg, request_id: str) -> dict | None:
 
 
 def _stand_in(req: dict) -> dict:
-    """What a request says about its task definition: enough to find the session it was made from."""
+    """What a request says about its task scorecard: enough to find the session it was made from."""
     return {"id": req["cardId"], "fingerprint": req.get("fingerprint"), "task": {"title": str(req.get("title") or req["cardId"])}}
 
 
 def _titles(cfg, args, req: dict | None) -> dict[str, str]:
-    """Task definition titles by id, for naming Pittari's results."""
+    """Task scorecard titles by id, for naming Pittari's results."""
     titles = {card["id"]: card["task"]["title"] for card in cards.load_all(_tasks_dir(cfg, args))}
     if req:
         titles[req["cardId"]] = str(req.get("title") or req["cardId"])
@@ -922,7 +922,7 @@ def _finish_request_upload(cfg, args, art: packager.BundleArtifact, resp: dict, 
     if args.json:
         tasks = (found or {}).get("tasks")
         if found is None:
-            then = "Pittari is still verifying. The result will be with the task definition on pittari.com."
+            then = "Pittari is still verifying. The result will be with the task scorecard on pittari.com."
         elif isinstance(tasks, list) and tasks and all(isinstance(t, dict) and t.get("verified") is True for t in tasks):
             then = "Accept or decline the offer on pittari.com."
         else:
@@ -960,7 +960,7 @@ def _finish_request_upload(cfg, args, art: packager.BundleArtifact, resp: dict, 
 
 
 def _card_page(claim_url, card_id) -> str | None:
-    """The task definition's page on the site the server's links point at, where its owner answers requests."""
+    """The task scorecard's page on the site the server's links point at, where its owner answers requests."""
     if not isinstance(claim_url, str) or not isinstance(card_id, str) or not cards._ID.match(card_id):
         return None
     parts = urllib.parse.urlsplit(claim_url)
@@ -1085,7 +1085,7 @@ def cmd_check(args) -> int:
     return cmd_upload(argparse.Namespace(**{**going, **vars(args), "request": request_id, "fetched": req, "asked": True}))
 
 
-# --- task definitions ---------------------------------------------------------------
+# --- task scorecards ---------------------------------------------------------------
 
 def _cards_dir(cfg, args) -> Path:
     out = getattr(args, "out", None)
@@ -1098,16 +1098,16 @@ def _step(done: str, detail: str = "") -> None:
 
 
 def _definitions(n: int) -> str:
-    return _plural(n, "task definition")
+    return _plural(n, "task scorecard")
 
 
 def _render_cards(made: list[dict]) -> None:
-    """The quote: one row per task definition, highest FrontierScore first, and the total under them."""
+    """The quote: one row per task scorecard, highest FrontierScore first, and the total under them."""
     total = {key: sum(card["estimate"][key] for card in made) for key in ("lowUsd", "highUsd")}
     table = Table(box=box.SIMPLE_HEAD, header_style="dim", show_footer=len(made) > 1, footer_style="", padding=(0, 1), title_justify="left")
     table.title = Text("Results", style="bold")
     table.add_column("FrontierScore", justify="right", style="bold cyan", no_wrap=True)
-    table.add_column("Task definition", footer=Text("Estimated value", style="dim", justify="right"), ratio=1)
+    table.add_column("Task scorecard", footer=Text("Estimated value", style="dim", justify="right"), ratio=1)
     table.add_column("Estimated value", justify="right", no_wrap=True, footer=Text(cardimage.money(total), style="bold green"))
     for card in made:
         agent, criteria = card["agent"], len(card["task"]["acceptanceCriteria"])
@@ -1126,7 +1126,7 @@ def _render_cards(made: list[dict]) -> None:
 def _ask_to_send(count: int) -> bool:
     """The one question before anything is sent. Enter on the first row is a yes; backing out is a no.
 
-    The same words whether the task definitions go to pittari.com or to the web app on this computer.
+    The same words whether the task scorecards go to pittari.com or to the web app on this computer.
     """
     view = f"View {_plural(count, 'task card')}"
     typed = f"{view} in the pittari web app?"
@@ -1135,7 +1135,7 @@ def _ask_to_send(count: int) -> bool:
 
 
 def _send_cards(cfg, made: list[dict], args, ask: bool) -> int:
-    """Upload definitions and show the link that adds them to a profile. Asks first unless told not to."""
+    """Upload scorecards and show the link that adds them to a profile. Asks first unless told not to."""
     send = made[: cards.MAX_UPLOAD]
     local = getattr(args, "local_preview", False)
     if len(made) > len(send) and not args.json:
@@ -1147,7 +1147,7 @@ def _send_cards(cfg, made: list[dict], args, ask: bool) -> int:
         resp = client.create_local_card_claim(cfg, send) if local else client.upload_cards(cfg, send)
     except (client.ApiError, client.NetworkError) as e:
         err.print(f"[red]✗ Upload stopped[/red] [dim]·[/dim] {escape(str(e))}", highlight=False)
-        err.print("[dim]Your task definitions are saved. To try again:[/dim] [bold]pittari continue[/bold]", highlight=False)
+        err.print("[dim]Your task scorecards are saved. To try again:[/dim] [bold]pittari continue[/bold]", highlight=False)
         return 1
     url = resp["claimUrl"]
     if args.json:
@@ -1216,7 +1216,7 @@ def _type_a_number(options: list[tuple[str, str]], title: str, notes: tuple[str,
 
 def cmd_cards(args) -> int:
     cfg = _load_cfg(args)
-    cfg.include_files = False  # a definition is made from the session alone
+    cfg.include_files = False  # a scorecard is made from the session alone
     if args.limit < 1:
         raise ValueError("--limit must be at least 1.")
     if getattr(args, "local_preview", False) and not args.json:
@@ -1299,7 +1299,7 @@ def cmd_continue(args) -> int:
 def cmd_link(args) -> int:
     last = client.load_last_upload()
     if not last:
-        console.print("No upload yet. Run [bold]pittari continue[/bold] to add your task definitions to a profile.")
+        console.print("No upload yet. Run [bold]pittari continue[/bold] to add your task scorecards to a profile.")
         return 1
     if args.json:
         print(json.dumps(last, indent=2))
@@ -1388,20 +1388,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("quote", help="Get a quote for the RL tasks in your sessions")
     _add_source_flags(p)
-    p.add_argument("--limit", type=int, default=5, help="Keep up to this many task definitions (default: 5)")
+    p.add_argument("--limit", type=int, default=5, help="Keep up to this many task scorecards (default: 5)")
     p.add_argument("--review", default="auto", help=f"Session reviewer: auto, {', '.join(review.REVIEWERS)}, or none for built-in rules")
     p.add_argument("--fresh", action="store_true", help="Delete saved replies and review every session again")
     p.add_argument("--out", help="Folder to save the JSON in")
-    p.add_argument("--yes", "-y", action="store_true", help="Upload the task definitions without asking first")
+    p.add_argument("--yes", "-y", action="store_true", help="Upload the task scorecards without asking first")
     p.add_argument("--no-upload", action="store_true", help="Skip the upload without asking")
     p.add_argument("--api-url", help=argparse.SUPPRESS)
     p.add_argument("--web-url", help=argparse.SUPPRESS)
     # For trying the whole flow against a web app on this machine.
     p.add_argument("--local-preview", action="store_true", help=argparse.SUPPRESS)
-    p.add_argument("--json", action="store_true", help="Print the task definitions as JSON and skip the upload")
+    p.add_argument("--json", action="store_true", help="Print the task scorecards as JSON and skip the upload")
     p.set_defaults(fn=cmd_cards)
 
-    p = sub.add_parser("continue", help="Add your task definitions to a profile on pittari.com. Only the JSON is uploaded.")
+    p = sub.add_parser("continue", help="Add your task scorecards to a profile on pittari.com. Only the JSON is uploaded.")
     p.add_argument("--yes", "-y", action="store_true", help="Upload without asking first")
     p.add_argument("--out", help="Folder the JSON was saved in")
     p.add_argument("--api-url", help="Upload server to use")
@@ -1425,17 +1425,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("request", metavar="REQUEST", help="The request's id: rq_…")
     _add_source_flags(p)
     p.add_argument("--review", default="auto", help=f"Agent that checks the criteria: auto, {', '.join(review.REVIEWERS)}")
-    p.add_argument("--tasks", metavar="FOLDER", help="Folder the task definitions were saved in")
+    p.add_argument("--tasks", metavar="FOLDER", help="Folder the task scorecards were saved in")
     p.add_argument("--no-pull-requests", action="store_true", help="Leave out pull requests, if you go on to upload")
     p.add_argument("--api-url", help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true", help="Print the result as JSON and skip the upload")
     p.set_defaults(fn=cmd_check)
 
-    p = sub.add_parser("upload", help="Upload task definitions with their sessions, git history and pull requests, so Pittari can verify them")
+    p = sub.add_parser("upload", help="Upload task scorecards with their sessions, git history and pull requests, so Pittari can verify them")
     _add_source_flags(p)
     p.add_argument("--request", metavar="REQUEST", help="Upload the task a buyer asked for and wait for Pittari's result: rq_…")
-    p.add_argument("--task", action="append", metavar="ID", help="Upload only this task definition (repeatable)")
-    p.add_argument("--tasks", metavar="FOLDER", help="Folder the task definitions were saved in")
+    p.add_argument("--task", action="append", metavar="ID", help="Upload only this task scorecard (repeatable)")
+    p.add_argument("--tasks", metavar="FOLDER", help="Folder the task scorecards were saved in")
     p.add_argument("--no-pull-requests", action="store_true", help="Leave out pull requests")
     # Uploading no longer asks first. The flag stays so scripts that pass it keep working.
     p.add_argument("--yes", "-y", action="store_true", help=argparse.SUPPRESS)

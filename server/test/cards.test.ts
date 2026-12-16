@@ -656,7 +656,7 @@ test("an account holds at most 100 cards", async () => {
   }
   const over = await t.give(sam, [numbered(1000)]);
   assert.equal(over.status, 409);
-  assert.match(over.body.error, /100 task definitions/);
+  assert.match(over.body.error, /100 task scorecards/);
   // One that replaces a card takes no room.
   assert.equal((await t.give(sam, [numbered(0)])).status, 200);
   await t.call("DELETE", `/v1/cards/${numbered(1).id}`, undefined, sam);

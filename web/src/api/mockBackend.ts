@@ -25,7 +25,7 @@ import type {
 export const STATE_KEY = "pittari_mock_state_v3";
 /** The same demo data under the name this app had until 2026-12-15. It carries over once. */
 const RENAMED_STATE_KEY = "surrender_mock_state_v3";
-/** Demo data from before task definitions. None of it carries over. */
+/** Demo data from before task scorecards. None of it carries over. */
 const OLD_STATE_KEYS = ["surrender_mock_state_v2", "pittari_mock_state_v2"];
 
 /** Whether saved demo data holds at least one account. Data without one is safe to replace. */
@@ -61,7 +61,7 @@ type MockClaim = {
 const ranOut = (claim: MockClaim) =>
   !!claim.createdAt && Date.now() - Date.parse(claim.createdAt) >= CLAIM_TTL_MS;
 
-/** Wipes the demo data this browser holds: accounts, task definitions and claim links. */
+/** Wipes the demo data this browser holds: accounts, task scorecards and claim links. */
 export function resetMockState(): void {
   for (const key of [STATE_KEY, RENAMED_STATE_KEY])
     localStorage.removeItem(key);
@@ -233,7 +233,7 @@ const OLD_SCORES = {
 } as const;
 
 /**
- * A task definition saved in this browser before the format changed, in today's format. Scores
+ * A task scorecard saved in this browser before the format changed, in today's format. Scores
  * from before the rubric are read as the closest new ones: how often the model fell short is its
  * difficulty, and the time the session took is its hours.
  */
@@ -598,7 +598,7 @@ export class MockBackend implements PittariApi {
         (card) => state.cards[card.id]?.ownerId === userId,
       );
     if (claim.cards.some((card) => taken(state.cards[card.id]?.ownerId)))
-      throw new Error("These task definitions are already on another profile.");
+      throw new Error("These task scorecards are already on another profile.");
 
     claim.ownerId = userId;
     const uploadedAt = new Date().toISOString();
@@ -639,7 +639,7 @@ export class MockBackend implements PittariApi {
   private owned(state: MockState, cardId: string): TaskCard {
     const stored = state.cards[cardId];
     if (!stored || stored.ownerId !== this.me(state).id)
-      throw new Error("Task definition not found.");
+      throw new Error("Task scorecard not found.");
     return stored.card;
   }
 
@@ -712,7 +712,7 @@ export class MockBackend implements PittariApi {
 
   /**
    * What `pittari upload --request` and Pittari's check do together, for the demo and for tests:
-   * the upload is kept, each criterion gets an answer, and the task definition becomes verified.
+   * the upload is kept, each criterion gets an answer, and the task scorecard becomes verified.
    * `results` is one answer per criterion, in order; left out, every one is met.
    */
   async checkRequest(
@@ -741,7 +741,7 @@ export class MockBackend implements PittariApi {
     const state = this.loadState();
     const stored = state.cards[cardId];
     const owner = stored && state.users[stored.ownerId]?.user;
-    if (!owner) throw new Error("Task definition not found.");
+    if (!owner) throw new Error("Task scorecard not found.");
     return {
       card: stored.card,
       owner: { profileId: owner.profileId, username: shownAs(owner) },
@@ -808,7 +808,7 @@ export class MockBackend implements PittariApi {
         `Write a message of up to ${REQUEST_LIMITS.messageLength} characters.`,
       );
     const stored = state.cards[cardId];
-    if (!stored) throw new Error("Task definition not found.");
+    if (!stored) throw new Error("Task scorecard not found.");
 
     const request: MockRequest = {
       id: randomId("rq"),
@@ -1047,11 +1047,11 @@ export class MockBackend implements PittariApi {
     const spec = this.bountySpec(bountyId);
     const state = this.loadState();
     const userId = state.currentUserId;
-    if (!userId) throw new Error("Sign in to submit a task definition.");
+    if (!userId) throw new Error("Sign in to submit a task scorecard.");
     // Only a card on the person's own profile can be submitted.
     const stored = state.cards[cardId];
     if (!stored || stored.ownerId !== userId)
-      throw new Error("Choose one of your task definitions.");
+      throw new Error("Choose one of your task scorecards.");
     const current = this.bountyFor(state, spec).submission;
     if (current && current.status !== "in_review")
       throw new Error("This submission has already been reviewed.");

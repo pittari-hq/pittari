@@ -1,11 +1,11 @@
 /**
  * Pittari's own check of uploaded work, and what it changes.
  *
- * A task definition is its sender's word until this has run. The check itself happens in a
+ * A task scorecard is its sender's word until this has run. The check itself happens in a
  * separate function, the verifier, which is the only code that may read an upload: it opens the
  * bundle, scores each session with the same rubric code the CLI uses, and judges a buyer's
  * criteria. This file starts that function and applies what it reports. Only here can a task
- * definition become Verified.
+ * scorecard become Verified.
  */
 import { type CardStorage, readCard, type TaskCard } from "./cards.ts";
 import { ApiError, type Log } from "./http.ts";
@@ -17,13 +17,13 @@ export interface VerifyJob {
   uploadId: string;
   bundleSha256: string;
   sizeBytes: number;
-  /** The owner's task definitions in the upload, and the session each has to match. */
+  /** The owner's task scorecards in the upload, and the session each has to match. */
   tasks: { cardId: string; fingerprint: string }[];
   /** A buyer's criteria, and the task they are about. */
   request?: { cardId: string; criteria: string[] };
 }
 
-/** The parts of a task definition the check replaces with its own findings. */
+/** The parts of a task scorecard the check replaces with its own findings. */
 export type Findings = Pick<TaskCard, "work" | "scores" | "rubric" | "counts" | "estimate" | "reviewedBy">;
 
 /** What the verifier found. `problem` is a short reason, written for the person who uploaded. */
@@ -66,7 +66,7 @@ export function createVerification(options: VerificationOptions) {
       const held = await cards.getCard(task.id);
       if (held?.ownerId === upload.ownerId) tasks.push({ cardId: task.id, fingerprint: held.card.fingerprint });
     }
-    if (!tasks.length) return fail("This upload holds none of your task definitions.");
+    if (!tasks.length) return fail("This upload holds none of your task scorecards.");
 
     const request = upload.requestId ? await requests.get(upload.requestId) : null;
     const asked = request && tasks.some((t) => t.cardId === request.cardId) && !request.paidAt && !request.declinedAt;
@@ -86,19 +86,19 @@ export function createVerification(options: VerificationOptions) {
     }
   }
 
-  /** Replaces one task definition's numbers with the check's own and marks it Verified. */
+  /** Replaces one task scorecard's numbers with the check's own and marks it Verified. */
   async function mark(ownerId: string, task: NonNullable<VerifyReport["tasks"]>[number]) {
     const { cardId: id, fingerprint, findings } = task;
     if (task.problem || !findings) return { id, verified: false, problem: short(task.problem ?? "Not checked.") };
     const held = await cards.getCard(id);
     if (held?.ownerId !== ownerId || held.card.fingerprint !== fingerprint) {
-      return { id, verified: false, problem: "This task definition changed after the upload." };
+      return { id, verified: false, problem: "This task scorecard changed after the upload." };
     }
     try {
       // The same checks as a card from anyone, so a report can't carry a number no card could.
       const checked = readCard({ ...held.card, ...findings }, "findings");
       const kept = await cards.setVerified({ ...checked, verified: true }, ownerId);
-      return kept ? { id, verified: true } : { id, verified: false, problem: "This task definition changed after the upload." };
+      return kept ? { id, verified: true } : { id, verified: false, problem: "This task scorecard changed after the upload." };
     } catch (err) {
       if (!(err instanceof ApiError)) throw err;
       log({ event: "verify.bad_findings", cardId: id, error: err.message });

@@ -15,6 +15,9 @@ dependencies = [
     "zstandard>=0.22",
     "rich>=13.7",
     "pillow>=10.1",
+    # Certificates for https. The built program can't find the ones on the computer by itself.
+    "certifi>=2024.7.4",
+    "truststore>=0.10",
 ]
 keywords = [
     "ai-agents",

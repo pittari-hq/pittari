@@ -24,6 +24,7 @@ import { BOUNTIES } from "../data/bounties";
 import { DEMO_CARDS } from "../data/demoCards";
 import { DATA_TYPES, INDUSTRIES } from "../data/quoteRequest";
 import { POLICY_DOCUMENTS, POLICY_VERSIONS } from "../legal/policies";
+import { downloadCardPngs, pngName, wrapLines } from "../lib/cardImage";
 import { AGENT_PROMPT, INSTALL_COMMAND } from "../lib/cli";
 import { formatUsd } from "../lib/money";
 import { SCORE_LABELS } from "../lib/scores";
@@ -36,6 +37,12 @@ const POLICIES = {
   privacyPolicyVersion: POLICY_VERSIONS.privacyPolicy,
   sellerLicensingVersion: POLICY_VERSIONS.sellerLicensing,
 };
+
+// jsdom has no canvas, so the drawing itself is checked in a browser. Its parts that only work on text run here.
+vi.mock("../lib/cardImage", async (original) => ({
+  ...(await original<typeof import("../lib/cardImage")>()),
+  downloadCardPngs: vi.fn(async () => {}),
+}));
 
 const PASSWORD = "password123";
 const [OFFLINE_SYNC, RATE_LIMITER] = DEMO_CARDS;
@@ -103,6 +110,41 @@ async function adminAccount(backend: MockBackend) {
 }
 
 describe("task cards", () => {
+  it("fits a picture's text to its lines and names its file after the title", () => {
+    // Every character 10 wide: 12 fit on a line.
+    const measure = (text: string) => text.length * 10;
+    expect(wrapLines(measure, "Add offline sync to notes", 120, 3)).toEqual([
+      "Add offline",
+      "sync to",
+      "notes",
+    ]);
+    // Past the last line it ends in an ellipsis, still inside the width.
+    const cut = wrapLines(measure, "Add offline sync to the notes app", 120, 2);
+    expect(cut).toEqual(["Add offline", "sync to the…"]);
+    expect(cut.every((line) => measure(line) <= 120)).toBe(true);
+    // One word wider than the line still gets a line of its own.
+    expect(wrapLines(measure, "internationalization", 120, 3)).toEqual([
+      "internationalization",
+    ]);
+    expect(wrapLines(measure, "", 120, 3)).toEqual([]);
+
+    expect(pngName(OFFLINE_SYNC)).toMatch(
+      /^pittari-[a-z0-9]+(-[a-z0-9]+)*\.png$/,
+    );
+    expect(
+      pngName({
+        ...OFFLINE_SYNC,
+        task: { ...OFFLINE_SYNC.task, title: "Fix: rate limiter (v2)!" },
+      }),
+    ).toBe("pittari-fix-rate-limiter-v2.png");
+    expect(
+      pngName({
+        ...OFFLINE_SYNC,
+        task: { ...OFFLINE_SYNC.task, title: "日本語" },
+      }),
+    ).toBe(`pittari-${OFFLINE_SYNC.id}.png`);
+  });
+
   it("has 4 to 6 demo cards that follow every rule, from several agents", () => {
     expect(DEMO_CARDS.length).toBeGreaterThanOrEqual(4);
     expect(DEMO_CARDS.length).toBeLessThanOrEqual(6);
@@ -255,10 +297,10 @@ describe("task cards", () => {
       cards: Array.from({ length: count }, () => OFFLINE_SYNC),
     });
     expect(() => readTaskCards(many(0))).toThrow(
-      "Send 1 to 20 task definitions.",
+      "Send 1 to 20 task scorecards.",
     );
     expect(() => readTaskCards(many(21))).toThrow(
-      "Send 1 to 20 task definitions.",
+      "Send 1 to 20 task scorecards.",
     );
     expect(() => readTaskCards({})).toThrow();
     expect(() => readTaskCards(null)).toThrow();
@@ -386,7 +428,7 @@ describe("mock backend", () => {
     );
     // Nobody owns them yet, so they have no public page.
     await expect(backend.getPublicCard(cardIds[0])).rejects.toThrow(
-      "Task definition not found.",
+      "Task scorecard not found.",
     );
 
     const sam = await account(backend);
@@ -415,7 +457,7 @@ describe("mock backend", () => {
     );
     const again = await backend.uploadCards({ cards: [OFFLINE_SYNC] });
     await expect(backend.attachCardClaim(again.claimToken)).rejects.toThrow(
-      "These task definitions are already on another profile.",
+      "These task scorecards are already on another profile.",
     );
     expect(await backend.listMyCards()).toEqual([]);
     await expect(backend.attachCardClaim("ccl_nobody_made")).rejects.toThrow(
@@ -541,7 +583,7 @@ describe("mock backend", () => {
       ).rejects.toThrow(sentence);
     await expect(
       backend.sendCardRequest("tc_000000000000000000000000", request),
-    ).rejects.toThrow("Task definition not found.");
+    ).rejects.toThrow("Task scorecard not found.");
     // A message is optional, and 12 criteria and $100,000 are the most.
     await backend.sendCardRequest(RATE_LIMITER.id, {
       ...request,
@@ -558,14 +600,14 @@ describe("mock backend", () => {
     await expect(backend.acceptRequest(ada.id)).rejects.toThrow();
     await account(backend, "jordan@example.com", "jordan-kim");
     await expect(backend.listCardRequests(RATE_LIMITER.id)).rejects.toThrow(
-      "Task definition not found.",
+      "Task scorecard not found.",
     );
     for (const answer of [backend.acceptRequest, backend.declineRequest])
       await expect(answer.call(backend, ada.id)).rejects.toThrow(
         "Request not found.",
       );
     await expect(backend.deleteCard(RATE_LIMITER.id)).rejects.toThrow(
-      "Task definition not found.",
+      "Task scorecard not found.",
     );
     await backend.logout();
 
@@ -666,7 +708,7 @@ describe("mock backend", () => {
 
     await expect(
       backend.submitBountyCard(bountyId, OFFLINE_SYNC.id),
-    ).rejects.toThrow("Choose one of your task definitions.");
+    ).rejects.toThrow("Choose one of your task scorecards.");
     await expect(
       backend.submitBountyCard("no-such-bounty", mine[0].id),
     ).rejects.toThrow("Bounty not found.");
@@ -1089,12 +1131,13 @@ describe("portal", () => {
     expect(screen.getByRole("article").textContent).not.toMatch(
       /advance|payout to your bank|GitHub repo\b|\u2014/i,
     );
-    // What gets uploaded is always called a task definition.
-    const faq = screen.getByRole("article").textContent!;
-    expect(faq).not.toMatch(/\bcards?\b|frontier score/i);
-    expect(faq).toContain("A quote is a list of task definitions.");
-    expect(faq).toContain("FrontierScore runs from 0 to 100.");
-    expect(faq).toContain("acceptance criteria");
+    expect(FAQS).toHaveLength(8);
+    expect(
+      screen.getByRole("link", { name: "supported countries" }),
+    ).toHaveAttribute(
+      "href",
+      "https://docs.stripe.com/global-payouts/recipient-countries",
+    );
     expect(
       within(screen.getByRole("article")).getByRole("link", {
         name: "Jason Fan",
@@ -1339,7 +1382,7 @@ describe("portal", () => {
 
   it("opens each agreement in full, at today's version", async () => {
     expect(new Set(Object.values(POLICY_VERSIONS))).toEqual(
-      new Set(["2026-12-15"]),
+      new Set(["2026-12-16"]),
     );
     const words = POLICY_DOCUMENTS.flatMap((doc) => doc.fullText).join(" ");
     // Nothing of the old upload product is promised any more.
@@ -1350,7 +1393,7 @@ describe("portal", () => {
       "Your code and the text of your sessions aren't included.",
     );
     expect(words).toContain(
-      "A task definition is uploaded only if you choose to upload it.",
+      "A task scorecard is uploaded only if you choose to upload it.",
     );
     // They name what is uploaded the way the rest of the product does. The one card is a buyer's own.
     expect(words).not.toMatch(
@@ -1470,7 +1513,7 @@ describe("portal", () => {
     sessionStorage.setItem("pittari_after_sign_in", "/claim/ccl_google_1");
     renderAt("/auth/google/callback?code=demo");
     expect(
-      await screen.findByRole("heading", { name: "Add 5 task definitions" }),
+      await screen.findByRole("heading", { name: "Add 5 task scorecards" }),
     ).toBeInTheDocument();
     expect(sessionStorage.getItem("pittari_after_sign_in")).toBeNull();
     expect((await new MockBackend().getCurrentUser())?.email).toBe(
@@ -1547,7 +1590,7 @@ describe("portal", () => {
     expect(screen.queryByRole("link", { name: /Add offline/ })).toBeNull();
     // What they come to together, above the list: the low ends added up, and the high ends.
     const total = screen.getByText(
-      "Total estimated value · 2 task definitions",
+      "Total estimated value · 2 task scorecards",
     ).parentElement!;
     expect(total).toHaveTextContent(
       formatUsdRange({
@@ -1555,6 +1598,12 @@ describe("portal", () => {
         highUsd: OFFLINE_SYNC.estimate.highUsd + RATE_LIMITER.estimate.highUsd,
       }),
     );
+    // Each one can be saved as a picture before there's an account.
+    fireEvent.click(screen.getByRole("button", { name: "Download PNGs" }));
+    await waitFor(() => expect(downloadCardPngs).toHaveBeenCalledTimes(1));
+    expect(
+      titles(vi.mocked(downloadCardPngs).mock.calls[0][0] as Card[]),
+    ).toEqual(titles(cards));
     createAccount();
     await seeHowItWorksAndAgree();
 
@@ -1568,8 +1617,8 @@ describe("portal", () => {
       screen.getByRole("link", { name: new RegExp(OFFLINE_SYNC.task.title) }),
     ).toHaveAttribute("href", `/c/${OFFLINE_SYNC.id}`);
     expect(
-      screen.getByRole("link", { name: /^Task definitions/ }),
-    ).toHaveTextContent("Task definitions2");
+      screen.getByRole("link", { name: /^Task scorecards/ }),
+    ).toHaveTextContent("Task scorecards2");
     expect(screen.queryByText(/request/i)).not.toBeInTheDocument();
     expect(screen.queryByText(INSTALL_COMMAND)).not.toBeInTheDocument();
     expect(titles(await backend.listMyCards())).toEqual(titles(cards));
@@ -1596,7 +1645,7 @@ describe("portal", () => {
     const { claimToken } = await backend.uploadCards({ cards: [OFFLINE_SYNC] });
     renderAt(`/claim/${claimToken}`);
     expect(
-      await screen.findByRole("heading", { name: "Add 1 task definition" }),
+      await screen.findByRole("heading", { name: "Add 1 task scorecard" }),
     ).toBeInTheDocument();
     expect(screen.getByText("sam@example.com")).toBeInTheDocument();
     expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
@@ -1616,7 +1665,7 @@ describe("portal", () => {
     await account(backend, "jordan@example.com", "jordan-kim");
     await backend.logout();
 
-    // A link someone already used has expired for a signed-out visitor: no task definitions, no form.
+    // A link someone already used has expired for a signed-out visitor: no task scorecards, no form.
     renderAt(`/claim/${token}`);
     expect(
       await screen.findByRole("heading", { name: "This link has expired" }),
@@ -1642,7 +1691,7 @@ describe("portal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(
       await screen.findByText(
-        "These task definitions are already on another profile.",
+        "These task scorecards are already on another profile.",
       ),
     ).toBeInTheDocument();
     expect(await backend.listMyCards()).toEqual([]);
@@ -1733,7 +1782,7 @@ describe("portal", () => {
     expect(screen.getByText("pittari.com")).toBeInTheDocument();
     expect(cardsShown()).toEqual([OFFLINE_SYNC.task.title]);
     expect(
-      screen.getByRole("link", { name: "Task definitions" }),
+      screen.getByRole("link", { name: "Task scorecards" }),
     ).toHaveAttribute("href", "/");
     expect(
       screen.queryByRole("button", { name: "Ask to buy this task" }),
@@ -1765,17 +1814,17 @@ describe("portal", () => {
     // Delete asks first.
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     let dialog = screen.getByRole("dialog", {
-      name: "Delete this task definition?",
+      name: "Delete this task scorecard?",
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(await backend.listMyCards()).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     dialog = screen.getByRole("dialog", {
-      name: "Delete this task definition?",
+      name: "Delete this task scorecard?",
     });
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "Delete task definition" }),
+      within(dialog).getByRole("button", { name: "Delete task scorecard" }),
     );
 
     // Back on the profile, without it.
@@ -1790,7 +1839,7 @@ describe("portal", () => {
     cleanup();
     renderAt(`/c/${OFFLINE_SYNC.id}`);
     expect(
-      await screen.findByRole("heading", { name: "Task definition not found" }),
+      await screen.findByRole("heading", { name: "Task scorecard not found" }),
     ).toBeInTheDocument();
   });
 
@@ -2022,11 +2071,11 @@ describe("portal", () => {
         .getAllByRole("link")
         .map((tab) => [tab.textContent, tab.getAttribute("href")]),
     ).toEqual([
-      ["Task definitions", "/"],
+      ["Task scorecards", "/"],
       ["Bounties", "/bounties"],
     ]);
     expect(
-      within(tabs).getByRole("link", { name: "Task definitions" }),
+      within(tabs).getByRole("link", { name: "Task scorecards" }),
     ).toHaveAttribute("aria-current", "page");
     fireEvent.click(within(tabs).getByRole("link", { name: "Bounties" }));
 
@@ -2085,7 +2134,7 @@ describe("portal", () => {
     renderAt(`/bounties/${bounty.id}`);
 
     expect(
-      await screen.findByRole("heading", { name: "Choose a task definition" }),
+      await screen.findByRole("heading", { name: "Choose a task scorecard" }),
     ).toBeInTheDocument();
     const submit = await screen.findByRole("button", {
       name: "Submit for review",
@@ -2093,7 +2142,7 @@ describe("portal", () => {
     expect(submit).toBeDisabled();
     // A search box over the cards they already have
     const search = screen.getByRole("combobox", {
-      name: "Choose a task definition",
+      name: "Choose a task scorecard",
     });
     expect(screen.queryByRole("option")).not.toBeInTheDocument();
     fireEvent.focus(search);
@@ -2105,9 +2154,7 @@ describe("portal", () => {
       ),
     );
     fireEvent.change(search, { target: { value: "no such card" } });
-    expect(
-      screen.getByText("No matching task definitions"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("No matching task scorecards")).toBeInTheDocument();
     // By agent as well as by title
     fireEvent.change(search, { target: { value: "hermes" } });
     expect(screen.getAllByRole("option")).toHaveLength(1);
@@ -2152,9 +2199,9 @@ describe("portal", () => {
     await account(new MockBackend());
     renderAt(`/bounties/${BOUNTIES[0].id}`);
     fireEvent.focus(
-      await screen.findByRole("combobox", { name: "Choose a task definition" }),
+      await screen.findByRole("combobox", { name: "Choose a task scorecard" }),
     );
-    expect(screen.getByText("No task definitions yet")).toBeInTheDocument();
+    expect(screen.getByText("No task scorecards yet")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Your profile" })).toHaveAttribute(
       "href",
       "/",
@@ -2204,7 +2251,7 @@ describe("portal", () => {
     );
     const zone = await screen.findByRole("region", { name: "Danger zone" });
     expect(zone.textContent).toContain(
-      "Your account, task definitions and requests will be deleted.",
+      "Your account, task scorecards and requests will be deleted.",
     );
     fireEvent.click(
       within(zone).getByRole("button", { name: "Delete my account" }),
@@ -2235,7 +2282,7 @@ describe("portal", () => {
     cleanup();
     renderAt(`/c/${OFFLINE_SYNC.id}`);
     expect(
-      await screen.findByRole("heading", { name: "Task definition not found" }),
+      await screen.findByRole("heading", { name: "Task scorecard not found" }),
     ).toBeInTheDocument();
     cleanup();
     renderAt(`/u/${sam.profileId}`);
@@ -2360,7 +2407,7 @@ describe("buying a task", () => {
     });
   });
 
-  /** Sam, signed in, with one task definition on the profile. */
+  /** Sam, signed in, with one task scorecard on the profile. */
   async function seller(backend: MockBackend) {
     const sam = await account(backend);
     await addCards(backend, [OFFLINE_SYNC]);
@@ -2422,7 +2469,7 @@ describe("buying a task", () => {
         { text: ASK.criteria[1], met: null },
       ],
     });
-    // The check is what makes a task definition verified, everywhere it is shown.
+    // The check is what makes a task scorecard verified, everywhere it is shown.
     expect((await backend.listMyCards())[0].verified).toBe(true);
     expect((await backend.getPublicCard(ID)).card.verified).toBe(true);
     expect(
@@ -2698,7 +2745,7 @@ describe("buying a task", () => {
     await open();
     expect(currentStep()).toEqual(["Delivered"]);
 
-    // Once the task definition is gone, its title stays and links nowhere.
+    // Once the task scorecard is gone, its title stays and links nowhere.
     await signInAsSam(backend);
     await backend.deleteCard(ID);
     await backend.logout();
@@ -2798,7 +2845,9 @@ describe("buying a task", () => {
       ]),
     );
     // Nothing of the seller's has gone anywhere, and it can't be accepted unchecked.
-    expect(kimRow().getByText("Shared with Kim Lee only if you accept and they pay")).toBeInTheDocument();
+    expect(
+      kimRow().getByText("Shared with Kim Lee only if you accept and they pay"),
+    ).toBeInTheDocument();
     expect(
       kimRow().getByRole("button", {
         name: "Accept $1,200 · share with Kim Lee",
@@ -2934,10 +2983,10 @@ describe("buying a task", () => {
     expect(row().queryByRole("button")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     const dialog = screen.getByRole("dialog", {
-      name: "Delete this task definition?",
+      name: "Delete this task scorecard?",
     });
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "Delete task definition" }),
+      within(dialog).getByRole("button", { name: "Delete task scorecard" }),
     );
     expect(
       await within(dialog).findByText(

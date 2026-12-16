@@ -63,7 +63,7 @@ def test_a_session_that_matches_is_scored_again_and_its_criteria_judged(saved: P
     found = task["findings"]
     assert set(found) == {"work", "scores", "rubric", "counts", "estimate", "reviewedBy"}
     assert found["reviewedBy"] == "pittari" and found["rubric"]["version"] == rubric.bundled().version
-    # The findings are a task definition's own fields, so the server's checks pass on them.
+    # The findings are a task scorecard's own fields, so the server's checks pass on them.
     assert cards.problems({**card, **found}) == []
     # The same facts the quote read from the session, subagent included.
     assert found["work"] == card["work"]
@@ -100,7 +100,7 @@ def test_a_bundle_made_for_another_fingerprint_or_holding_another_session_is_not
     asked: list[str] = []
     ask = canned([True, True, True], asked)
 
-    # Pittari holds a different fingerprint for this task definition than the upload was made for.
+    # Pittari holds a different fingerprint for this task scorecard than the upload was made for.
     other = "0" * 64
     report = verify.run(folder, {**job_for(card), "tasks": [{"cardId": card["id"], "fingerprint": other}]}, ask)
     assert report["tasks"] == [{"cardId": card["id"], "fingerprint": other, "problem": verify.OTHER_DEFINITION}]
@@ -115,7 +115,7 @@ def test_a_bundle_made_for_another_fingerprint_or_holding_another_session_is_not
     assert report["tasks"] == [{"cardId": card["id"], "fingerprint": card["fingerprint"], "problem": verify.OTHER_SESSION}]
     assert report["criteria"] == [None, None, None] and asked == []  # nothing about it reached the model
 
-    # A task definition the upload doesn't hold at all.
+    # A task scorecard the upload doesn't hold at all.
     absent = {"cardId": "tc_" + "1" * 24, "fingerprint": other}
     report = verify.run(folder, {"uploadId": "upl_1", "tasks": [absent]}, ask)
     assert report["tasks"] == [{**absent, "problem": verify.NOT_IN_UPLOAD}] and "criteria" not in report

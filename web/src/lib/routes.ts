@@ -11,7 +11,7 @@ export const HOW_IT_WORKS_PATH = "/onboarding/how-it-works";
 export const QUOTE_PATH = "/onboarding/quote";
 export const AGREEMENTS_PATH = "/onboarding/agreements";
 
-/** One task definition as anyone with the link sees it. Its owner also manages it here. */
+/** One task scorecard as anyone with the link sees it. Its owner also manages it here. */
 export const cardPath = (cardId: string) => `/c/${cardId}`;
 /** A person's public profile. */
 export const profilePath = (profileId: string) => `/u/${profileId}`;

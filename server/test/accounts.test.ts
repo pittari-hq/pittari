@@ -557,7 +557,7 @@ test("in DynamoDB, a username is set only on an account with none, and only if i
   assert.equal(await t.storage.setUsername("usr_1", "sam"), null);
 });
 
-test("uploading a task definition again replaces the older upload of it", async () => {
+test("uploading a task scorecard again replaces the older upload of it", async () => {
   const t = setup();
   const sam = (await t.register()).body.accessToken;
   const attach = (token: string) => t.call("POST", `/v1/claim/${token}/attach`, undefined, sam);

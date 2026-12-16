@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { Download } from "lucide-react";
 import { api, type CardClaim } from "../api";
 import { useAuth } from "../context/AuthContext";
 import { AuthForm } from "../components/AuthForm";
@@ -13,14 +14,16 @@ import {
   Loading,
   Title,
 } from "../components/ui";
+import { downloadCardPngs } from "../lib/cardImage";
 import { formatUsdRange, sumEstimates } from "../lib/money";
-/** `pittari continue --local-preview` puts its task definitions in the link when no dev server took them. */
+
+/** `pittari continue --local-preview` puts its task scorecards in the link when no dev server took them. */
 function cardsFromHash(hash: string): string | null {
   return hash.match(/cards=([A-Za-z0-9\-_]+)/)?.[1] ?? null;
 }
 
 /**
- * The link the CLI prints after it uploads task definitions: see them, sign in or create an
+ * The link the CLI prints after it uploads task scorecards: see them, sign in or create an
  * account, and they join the profile. It works once, and for 7 days at most.
  */
 export function ClaimPage() {
@@ -35,6 +38,8 @@ export function ClaimPage() {
   >(undefined);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -83,7 +88,18 @@ export function ClaimPage() {
   }
 
   const count = claim.cards.length;
-  const cards = `${count} task definition${count === 1 ? "" : "s"}`;
+  const savePngs = async () => {
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await downloadCardPngs(claim.cards);
+    } catch (err) {
+      setSaveError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const cards = `${count} task scorecard${count === 1 ? "" : "s"}`;
 
   return (
     <FlowShell split>
@@ -101,18 +117,33 @@ export function ClaimPage() {
 
         <div className="mb-8 lg:col-start-1 lg:row-span-2 lg:row-start-1 lg:mb-0 lg:flex lg:min-h-0 lg:flex-col">
           {/* What they come to together stays put above the list. One on its own already says it. */}
-          {count > 1 && (
-            <div className="mb-6">
-              <div className="font-mono text-[11px] text-dim">
-                Total estimated value · {cards}
+          <div className="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-4">
+            {count > 1 && (
+              <div>
+                <div className="font-mono text-[11px] text-dim">
+                  Total estimated value · {cards}
+                </div>
+                <div className="mt-2 whitespace-nowrap font-display text-4xl font-extrabold leading-[0.9] tracking-[-0.02em] tabular-nums text-paper">
+                  {formatUsdRange(
+                    sumEstimates(claim.cards.map((c) => c.estimate)),
+                  )}
+                </div>
               </div>
-              <div className="mt-2 whitespace-nowrap font-display text-4xl font-extrabold leading-[0.9] tracking-[-0.02em] tabular-nums text-paper">
-                {formatUsdRange(
-                  sumEstimates(claim.cards.map((c) => c.estimate)),
-                )}
-              </div>
-            </div>
-          )}
+            )}
+            <Button
+              variant="quiet"
+              size="sm"
+              busy={saving}
+              className="shrink-0"
+              onClick={savePngs}
+            >
+              {!saving && <Download size={14} aria-hidden />}
+              {count === 1 ? "Download PNG" : "Download PNGs"}
+            </Button>
+          </div>
+          <div className="mb-3 empty:hidden">
+            <ErrorText>{saveError}</ErrorText>
+          </div>
           <div className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pb-16 lg:pr-3 lg:[mask-image:linear-gradient(to_bottom,black_calc(100%-3rem),transparent)] lg:[scrollbar-color:var(--color-line)_transparent] lg:[scrollbar-width:thin]">
             <CardList cards={claim.cards} />
           </div>

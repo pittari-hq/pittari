@@ -1,5 +1,5 @@
 /**
- * A buyer's request for the work behind one task definition: what they need it to meet, and what
+ * A buyer's request for the work behind one task scorecard: what they need it to meet, and what
  * they offer.
  *
  * The buyer confirms by email, and only then does the seller hear of it. The seller checks the
@@ -190,7 +190,7 @@ export function createRequestApi(options: RequestOptions) {
   async function shown(cardId: string): Promise<{ stored: StoredCard; owner: UserRecord }> {
     const stored = await cards.getCard(cardId);
     const owner = stored && (await accounts.getUser(stored.ownerId));
-    if (!stored || !owner?.profileId) throw new ApiError(404, "Task definition not found.");
+    if (!stored || !owner?.profileId) throw new ApiError(404, "Task scorecard not found.");
     return { stored, owner };
   }
 
@@ -341,7 +341,7 @@ export function createRequestApi(options: RequestOptions) {
     const user = await currentUser(req);
     const card = await cards.getCard(cardId);
     // Someone else's task and one that doesn't exist get the same answer.
-    if (!card || card.ownerId !== user.id) throw new ApiError(404, "Task definition not found.");
+    if (!card || card.ownerId !== user.id) throw new ApiError(404, "Task scorecard not found.");
     const { ids, old } = await storage.forCard(cardId);
     const found = await Promise.all(ids.map((id) => storage.get(id)));
     return ok([...old.map(oldView), ...found.filter((r) => r?.confirmedAt).map((r) => sellerView(r!))]);

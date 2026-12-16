@@ -60,6 +60,22 @@ def self_test() -> int:
             rubric.hours_score(40.0),
         ]
 
+    # https needs certificates the build carries or the system's own; see client.tls().
+    import ssl
+
+    from pittari import client
+
+    context = client.tls()
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    if type(context) is ssl.SSLContext:
+        assert context.cert_store_stats()["x509_ca"] > 0, "no certificates to trust"
+    # Set by hand to try a real connection, e.g. PITTARI_SELF_TEST_URL=https://api.pittari.com/health
+    if url := os.environ.get("PITTARI_SELF_TEST_URL"):
+        import urllib.request
+
+        with urllib.request.urlopen(url, timeout=15, context=context) as r:
+            assert r.status == 200, r.status
+
     print("self-test passed")
     return 0
 

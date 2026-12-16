@@ -1,4 +1,4 @@
-"""Draw a task definition as a PNG. The CLI no longer saves one; the web app draws the same design."""
+"""Draw a task scorecard as a PNG. The CLI no longer saves one; the web app draws the same design."""
 
 from __future__ import annotations
 

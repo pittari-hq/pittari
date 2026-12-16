@@ -114,7 +114,7 @@ export function AuthForm({
       </div>
       <form onSubmit={submit} className="space-y-4">
         {mode === "register" && (
-          // Anyone with a link to their task definitions sees this, so they choose it.
+          // Anyone with a link to their task scorecards sees this, so they choose it.
           <UsernameField
             value={username}
             onChange={setUsername}

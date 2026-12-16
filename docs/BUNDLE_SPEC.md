@@ -1,6 +1,6 @@
 # Bundle format (schema version 4)
 
-`pittari upload` sends one file per upload: a Zstandard-compressed tar holding the chosen task definitions, the sessions they came from, each task's code and its pull requests. `pittari package` writes the same session tables for whole projects, with no task parts. The file is created with mode `0600` because it holds the text of your sessions and your code.
+`pittari upload` sends one file per upload: a Zstandard-compressed tar holding the chosen task scorecards, the sessions they came from, each task's code and its pull requests. `pittari package` writes the same session tables for whole projects, with no task parts. The file is created with mode `0600` because it holds the text of your sessions and your code.
 
 ```text
 upload.pittari.tar.zst
@@ -12,7 +12,7 @@ upload.pittari.tar.zst
 ├── repos.parquet                         one row per repo the sessions ran in
 ├── files.parquet                         one row per working file below
 ├── files/<project id>/                   the working files of projects with no repo, secrets removed
-├── task-definitions/<task id>.json       each task definition, as saved
+├── task-definitions/<task id>.json       each task scorecard, as saved
 ├── code/<repo fingerprint>/history.bundle   git history up to each task's last commit
 ├── code/<repo fingerprint>/changes.patch    uncommitted changes, secrets removed
 └── pulls/<task id>.json                  pull requests that hold the task's commits
@@ -22,7 +22,7 @@ The column lists are the Arrow schemas in [`cli/src/pittari/schema.py`](../cli/s
 
 ## What is in it
 
-- **Only the chosen task definitions' sessions.** Each task definition names one session. That session goes, with the subagent sessions it started. Others stay on the computer. A task definition whose session can't be found anymore is left out.
+- **Only the chosen task scorecards' sessions.** Each task scorecard names one session. That session goes, with the subagent sessions it started. Others stay on the computer. A task scorecard whose session can't be found anymore is left out.
 - **Session text, with recognised secrets removed.** Prompts, replies, reasoning, tool inputs and tool outputs. Tool outputs often include file contents. The CLI replaces each secret it recognizes with `[REDACTED_SECRET]` before a row is written: API keys and tokens in known formats, private key blocks, JSON web tokens, passwords inside URLs, and values given to names like `API_KEY` or `password`. The rules are in [`cli/src/pittari/scrub.py`](../cli/src/pittari/scrub.py). A secret in another format stays in, and names, email addresses and paths are not touched, so treat a bundle as sensitive. Full redaction is done on Pittari's servers.
 - **Each field is capped** at `max_field_chars` (200,000 by default). Longer values are cut and marked `... [truncated N chars]`.
 - **The task's code.** See [Each task's code](#each-tasks-code).
@@ -30,7 +30,7 @@ The column lists are the Arrow schemas in [`cli/src/pittari/schema.py`](../cli/s
 
 ## Which session goes
 
-Each quote replaces the task definitions saved before it. Next to them, `sessions.json` names the session each one was made from, and stays on the computer. The upload sends that session, even when a resumed or forked copy with the same id is also on the computer.
+Each quote replaces the task scorecards saved before it. Next to them, `sessions.json` names the session each one was made from, and stays on the computer. The upload sends that session, even when a resumed or forked copy with the same id is also on the computer.
 
 ## Each task's code
 
@@ -41,7 +41,7 @@ For a session that ran in a git checkout, [`cli/src/pittari/gitdata.py`](../cli/
 - **Uncommitted changes.** When the checkout is still on the task's `endCommit`, `changes.patch` holds `git diff HEAD` and the files git doesn't track or ignore, as one patch, with secrets removed. Binary files and files over 1 MB show only that they changed. When the checkout has moved on, uncommitted changes can't be told apart from later work, so they stay out.
 - **Secrets in the history.** The CLI takes them out before the history is packed. It copies the history into a throwaway repo and, on the way, reads every version of every text file up to 1 MB and every commit message with the same rules as sessions, replacing each secret with `[REDACTED_SECRET]`. Binary files and larger files go through as they are. A commit that held a secret, and every commit after it, has a different id in the bundle than in the person's repo: `baseCommit` and `endCommit` are the ids in the bundle, and `sourceBaseCommit` and `sourceEndCommit` are the same two commits as the person's repo and GitHub name them, present only when they differ. Pull requests name commits as GitHub has them. `secretsRemovedFromHistory` counts what was replaced. A history with nothing to remove is sent with its ids unchanged. If the copy can't be made and the history holds a secret, or it has more than 1 GB of text to read, the history stays behind: `history` is null and `historyLeftOut` says why (`secrets` or `large`). The person's own repo is never changed.
 
-**One upload per repo.** `pittari upload` sends each repo's task definitions as a bundle of their own, with that repo's history once, as soon as it is packed. A task with no repo goes alone. The files are named `upload-<repo fingerprint or task id>.pittari.tar.zst`.
+**One upload per repo.** `pittari upload` sends each repo's task scorecards as a bundle of their own, with that repo's history once, as soon as it is packed. A task with no repo goes alone. The files are named `upload-<repo fingerprint or task id>.pittari.tar.zst`.
 
 **For a buyer's request.** `pittari upload --request rq_…` sends one task, the one the buyer asked for, and its code as it is now: `endCommit` is the commit the checkout is on, so work done after the session to meet the buyer's criteria is included, and uncommitted changes go in `changes.patch`. The manifest's `request` holds the request's id, and the file is named `request-<id>.pittari.tar.zst`.
 
@@ -104,7 +104,7 @@ On top of the counts below, an upload's manifest lists its tasks and their code:
 }
 ```
 
-`sessionMatches` is false when the session changed after the task definition was made, for example because it was resumed. Pittari verifies a task only when it is true. `files` in the manifest also lists the task parts, with their SHA-256 and size.
+`sessionMatches` is false when the session changed after the task scorecard was made, for example because it was resumed. Pittari verifies a task only when it is true. `files` in the manifest also lists the task parts, with their SHA-256 and size.
 
 ```json
 {

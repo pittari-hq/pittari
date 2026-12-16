@@ -112,7 +112,7 @@ export const letters = {
 
   paidSeller: (r: { title: string; offerUsd: number; buyer: string; url: string }): Letter => ({
     subject: `${r.buyer} paid ${usd(r.offerUsd)}`,
-    lines: [`${r.buyer} paid ${usd(r.offerUsd)} for "${r.title}".`, "Pittari will pay you the full amount, and will write to you to arrange it."],
+    lines: [`${r.buyer} paid ${usd(r.offerUsd)} for "${r.title}".`, "Your payout is that amount minus Stripe's fees. Pittari will write to you to arrange it."],
     action: { label: "Open request", url: r.url },
   }),
 
@@ -120,14 +120,14 @@ export const letters = {
     subject: `Paid: ${usd(r.offerUsd)} for "${r.title}"`,
     lines: [
       `Request ${r.requestId} is paid. Review and redact the upload before sending it to the buyer.`,
-      "Then pay the seller the full amount.",
+      "Then pay the seller the buyer's payment minus Stripe's fees.",
     ],
     action: { label: "Open admin", url: r.url },
   }),
 
   paidOut: (r: { title: string; offerUsd: number }): Letter => ({
-    subject: `Paid out: ${usd(r.offerUsd)}`,
-    lines: [`Pittari sent you ${usd(r.offerUsd)} for "${r.title}".`],
+    subject: `Payout sent for "${r.title}"`,
+    lines: [`Pittari sent your payout for "${r.title}", minus Stripe's fees.`],
   }),
 
   deletionTeam: (r: { userId: string; url: string }): Letter => ({
@@ -138,7 +138,7 @@ export const letters = {
 
   deletionDone: (): Letter => ({
     subject: "Your uploaded sessions and code were deleted",
-    lines: ["Pittari deleted the sessions and code you uploaded.", "Your account and task definitions are still there."],
+    lines: ["Pittari deleted the sessions and code you uploaded.", "Your account and task scorecards are still there."],
   }),
 };
 

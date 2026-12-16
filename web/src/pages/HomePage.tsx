@@ -22,7 +22,7 @@ import { LandingPage } from "./LandingPage";
 export type ProfileTab = "cards" | "bounties";
 
 const TABS: Array<{ id: ProfileTab; label: string; path: string }> = [
-  { id: "cards", label: "Task definitions", path: "/" },
+  { id: "cards", label: "Task scorecards", path: "/" },
   { id: "bounties", label: "Bounties", path: "/bounties" },
 ];
 
@@ -118,7 +118,7 @@ function Bounties() {
 
 /**
  * The main page. Signed out, it is the landing page. Signed in, it is the person's
- * profile: their task definitions, and the bounties.
+ * profile: their task scorecards, and the bounties.
  */
 export function HomePage({ tab }: { tab: ProfileTab }) {
   const { user, loading } = useAuth();

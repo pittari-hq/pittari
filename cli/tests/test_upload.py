@@ -1,4 +1,4 @@
-"""`pittari upload`: each task definition goes with its sessions, its code and its pull requests."""
+"""`pittari upload`: each task scorecard goes with its sessions, its code and its pull requests."""
 
 from __future__ import annotations
 
@@ -68,7 +68,7 @@ def session_steps(root: Path) -> list[dict]:
 
 @pytest.fixture
 def saved(tmp_path: Path, repo: dict) -> Path:
-    """A session in the repo, a subagent it started, one elsewhere, and a task definition saved for the first."""
+    """A session in the repo, a subagent it started, one elsewhere, and a task scorecard saved for the first."""
     path = write_sessions(
         tmp_path / "sessions.jsonl",
         [
@@ -315,7 +315,7 @@ def test_signing_in_comes_first_and_then_it_uploads_without_asking(saved: Path, 
         shown = capsys.readouterr()
         said = " ".join(shown.err.split())
         # The link, then the code the page shows, then who it is, then the upload.
-        order = ["Sign in to upload", link, "Code ZK3-VQ9", "✓ Signed in as sam-rivera", "Session not found · 1 task definition left out", "✓ Uploaded example-dev/widget · 1 task definition"]
+        order = ["Sign in to upload", link, "Code ZK3-VQ9", "✓ Signed in as sam-rivera", "Session not found · 1 task scorecard left out", "✓ Uploaded example-dev/widget · 1 task scorecard"]
         assert [said.index(part) for part in order] == sorted(said.index(part) for part in order)
         assert opened == [link]
         assert "claim/" not in shown.out + shown.err and "clt_made_up" not in shown.out + shown.err
@@ -378,7 +378,7 @@ def test_what_already_went_isnt_sent_again(saved: Path, capsys):
         capsys.readouterr()
         assert run("upload", "--api-url", api.url, *source(saved)) == 0
         assert len(api.uploads) == 1
-        assert "Already uploaded 1 task definition" in " ".join(capsys.readouterr().err.split())
+        assert "Already uploaded 1 task scorecard" in " ".join(capsys.readouterr().err.split())
         assert upload(api, saved) == 0
         out = json.loads(capsys.readouterr().out)
         assert out["uploads"] == [] and len(out["alreadyUploaded"]) == 1 and len(api.uploads) == 1
@@ -413,7 +413,7 @@ def test_each_repo_goes_as_its_own_upload_as_soon_as_it_is_ready(tmp_path: Path,
     assert all(len(u["taskIds"]) == 1 and "uploadToken" not in u for u in out["uploads"])
     assert set(sent) == {"github.com/example-dev/widget", "github.com/example-dev/gadget"}
     widget, gadget = sent["github.com/example-dev/widget"], sent["github.com/example-dev/gadget"]
-    # Each holds its own sessions, task definition and history, and nothing of the other's.
+    # Each holds its own sessions, task scorecard and history, and nothing of the other's.
     assert widget[0]["sessionCount"] == 2 and gadget[0]["sessionCount"] == 1
     assert widget[0]["tasks"][0]["id"] != gadget[0]["tasks"][0]["id"]
     for manifest, files in (widget, gadget):
@@ -441,7 +441,7 @@ def test_a_task_can_be_named_and_an_unknown_one_stops_the_upload(saved: Path, ca
     with FakeApi(part_size=4096) as api:
         assert upload(api, saved, "--task", card.stem) == 0
         assert upload(api, saved, "--task", "tc_" + "f" * 24) == 2
-    assert "No saved task definition" in capsys.readouterr().err
+    assert "No saved task scorecard" in capsys.readouterr().err
 
 
 def test_nothing_to_upload_before_a_quote(tmp_path: Path, capsys):
@@ -495,7 +495,7 @@ def test_every_page_gh_prints_is_read():
 
 
 def test_a_copy_of_the_session_is_not_sent_in_place_of_the_one_quoted(saved: Path, repo: dict, tmp_path: Path):
-    """A resumed or forked copy has the same task definition id. The upload still sends the session that was quoted."""
+    """A resumed or forked copy has the same task scorecard id. The upload still sends the session that was quoted."""
     later = [*session_steps(repo["root"]), {"role": "user", "kind": "user_message", "text": "Now log each retry", "prompt_source": "human"}]
     both = write_sessions(
         tmp_path / "both.jsonl",

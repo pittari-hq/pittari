@@ -1,16 +1,16 @@
-# Task definitions
+# Task scorecards
 
-A task definition is a short public summary of one piece of work a person did with an AI coding agent.
+A task scorecard is a short public summary of one piece of work a person did with an AI coding agent.
 The CLI makes it on the person's computer from their session history. No code and no session text
 is in it.
 
-A definition says what was attempted, what the finished work had to do, which agent and model attempted
+A scorecard says what was attempted, what the finished work had to do, which agent and model attempted
 it, how the model did, and how large the work was. It never says how the task was completed or what
 went wrong along the way.
 
-In code and in the API paths a task definition is still called a card, its first name.
+In code and in the API paths a task scorecard is still called a card, its first name.
 
-## The definition (JSON)
+## The scorecard (JSON)
 
 ```json
 {
@@ -70,7 +70,7 @@ In code and in the API paths a task definition is still called a card, its first
 
 | Field | Rules |
 |---|---|
-| `id` | `tc_` plus 24 hex characters, from a hash of the agent and the session's first 6 steps. A resumed or forked copy of a session starts the same way, so it gets the same id, and uploading it replaces the older definition. It can't be turned back into the session. |
+| `id` | `tc_` plus 24 hex characters, from a hash of the agent and the session's first 6 steps. A resumed or forked copy of a session starts the same way, so it gets the same id, and uploading it replaces the older scorecard. It can't be turned back into the session. |
 | `task.title` | 1 to 80 characters. What was attempted. |
 | `task.summary` | 0 to 240 characters. The goal only: no approach, no problems met, no file, project, company or person names. |
 | `task.category` | `feature`, `bug fix`, `refactor`, `infrastructure`, `data`, `research` or `other`. |
@@ -86,7 +86,7 @@ In code and in the API paths a task definition is still called a card, its first
 | `counts.*` | Whole numbers, 0 or more. |
 | `estimate` | Whole dollars, `lowUsd` <= `highUsd`. Shown as "Estimated value", always as a range. Never a promise. |
 | `bounty` | Only on a task that matched a bounty: its `id`, and its `title` (1 to 60 characters) as it was that day. See [Bounties](#bounties). |
-| `fingerprint` | 64 hex characters: a SHA-256 of the session the definition came from. It can't be turned back into the session. It lets a later check confirm the session handed over is the one the definition was made from. |
+| `fingerprint` | 64 hex characters: a SHA-256 of the session the scorecard came from. It can't be turned back into the session. It lets a later check confirm the session handed over is the one the scorecard was made from. |
 | `verified` | Always `false` from the CLI. The server stores `false` whatever the CLI sends. Only Pittari's check of an upload makes it `true`. Shown as "Self-reported" while false and "Verified" when true. |
 | `reviewedBy` | The agent on the person's machine that wrote the title, summary and acceptance criteria and reviewed the session, or `rules` when none was used. |
 
@@ -116,7 +116,7 @@ multiplier is 0.7 at 0 and 1 at 100. The completeness multiplier is 0.6 at 0 and
 The CLI ships with a copy of the rubric in `cli/src/pittari/rubric.json`. On each run, it asks
 pittari.com for the latest with `GET /v1/rubric`. The request has no body or query string, needs no
 sign-in and includes no session data. If the CLI can't reach the server within 3 seconds or can't read
-the rubric it gets back, it uses the bundled copy. Each task definition records the version used in
+the rubric it gets back, it uses the bundled copy. Each task scorecard records the version used in
 `rubric.version`.
 
 The server and the CLI use the same source file. Raise `version` whenever you change a question,
@@ -155,17 +155,17 @@ matches no bounty. The bundled rubric has no bounties, so a quote made offline m
 The CLI uses at most 20 and skips any it can't read. Every bounty and its range needs the founder's
 OK before it ships, because people see the range as what their work could be worth.
 
-## Which sessions get a task definition
+## Which sessions get a task scorecard
 
 The CLI reads every session, sets aside the ones that changed no code, and ranks the rest using
 built-in rules. An installed AI agent reviews sessions in batches of 8, highest-ranked first. The CLI
-keeps up to the number of task definitions asked for (5 by default) based on those reviews.
+keeps up to the number of task scorecards asked for (5 by default) based on those reviews.
 
-Review stops when a batch leaves the set of kept definitions unchanged, or when there are no sessions
+Review stops when a batch leaves the set of kept scorecards unchanged, or when there are no sessions
 left to review. A low-ranked session may never be reviewed.
 
-A session gets at most one definition, even if it's resumed or forked. While other projects can
-contribute, each project can supply up to 2 of the 5 kept definitions and up to 3 sessions per batch
+A session gets at most one scorecard, even if it's resumed or forked. While other projects can
+contribute, each project can supply up to 2 of the 5 kept scorecards and up to 3 sessions per batch
 of 8.
 
 ### Reviews are saved
@@ -197,17 +197,17 @@ Three steps, kept apart:
    `reviewedBy` is `rules`.
 3. **Scores** are arithmetic on the rubric answers. The same answers and rubric always give the same result.
 
-A definition from the CLI is the person's own claim, so it is marked "Self-reported". To be marked
-"Verified", the person runs `pittari upload`, which sends the session and code the definition came
-from. Pittari checks that the session matches the definition's `fingerprint` and runs the same three
-steps itself, with its own reviewer. The definition then carries Pittari's `work`, `scores`, `rubric`,
+A scorecard from the CLI is the person's own claim, so it is marked "Self-reported". To be marked
+"Verified", the person runs `pittari upload`, which sends the session and code the scorecard came
+from. Pittari checks that the session matches the scorecard's `fingerprint` and runs the same three
+steps itself, with its own reviewer. The scorecard then carries Pittari's `work`, `scores`, `rubric`,
 `counts` and `estimate`, with `reviewedBy` set to `pittari`. Its title, summary and acceptance
-criteria stay as the person wrote them. Sending the definition again from the CLI makes it
+criteria stay as the person wrote them. Sending the scorecard again from the CLI makes it
 "Self-reported" again until the next upload.
 
 ## How it looks
 
-The web app draws a definition as a dark tile.
+The web app draws a scorecard as a dark tile.
 
 - Dark tile on `#0f1012`, text `#efede7`, muted text `#92949b`, lines `#2b2d32`, accent `#9aa8ff`.
 - Top left, monospace: harness and model, e.g. `Claude Code · Opus 5.5`.
@@ -228,11 +228,11 @@ All bodies are JSON. Errors are `{ "error": "..." }`.
 | Call | Who | Does |
 |---|---|---|
 | `GET /v1/rubric` | anyone (the CLI) | The latest rubric, the same JSON as `cli/src/pittari/rubric.json`, plus `bounties`: the open [bounties](#bounties). |
-| `POST /v1/cards` | anyone (the CLI) | Body `{ "cards": [card, ...] }`, 1 to 20 definitions. Stores them unclaimed for 7 days. Replies `201 { "claimToken": "ccl_...", "claimUrl": "<web>/claim/ccl_...", "cardIds": [...] }`. |
+| `POST /v1/cards` | anyone (the CLI) | Body `{ "cards": [card, ...] }`, 1 to 20 scorecards. Stores them unclaimed for 7 days. Replies `201 { "claimToken": "ccl_...", "claimUrl": "<web>/claim/ccl_...", "cardIds": [...] }`. |
 | `GET /v1/card-claims/{token}` | anyone with the link | `{ "cards": [card, ...] }` while no account has claimed them. The link works once and for 7 days at most: after either, 410 `{ "error": "This link has expired." }`. |
-| `POST /v1/card-claims/{token}/attach` | signed in | Gives the definitions to this account. Replies `{ "cards": [...] }`. 410 if the link has expired (another account used it, or 7 days passed). 409 if another account holds one of the ids. An id the account already has is replaced. |
-| `GET /v1/cards` | signed in | The account's definitions, newest first: `[{ ...card, "uploadedAt": "...", "requestCount": 0 }]` |
-| `DELETE /v1/cards/{id}` | owner | Deletes the definition and its requests. |
+| `POST /v1/card-claims/{token}/attach` | signed in | Gives the scorecards to this account. Replies `{ "cards": [...] }`. 410 if the link has expired (another account used it, or 7 days passed). 409 if another account holds one of the ids. An id the account already has is replaced. |
+| `GET /v1/cards` | signed in | The account's scorecards, newest first: `[{ ...card, "uploadedAt": "...", "requestCount": 0 }]` |
+| `DELETE /v1/cards/{id}` | owner | Deletes the scorecard and its requests. |
 | `GET /v1/cards/{id}/requests` | owner | `[{ "id", "name", "email", "message", "createdAt" }]` |
 | `GET /v1/public/cards/{id}` | anyone | `{ "card": card, "owner": { "profileId": "...", "username": "..." } }` |
 | `GET /v1/public/profiles/{profileId}` | anyone | `{ "profileId", "username", "cards": [card, ...] }` |
@@ -242,5 +242,5 @@ All bodies are JSON. Errors are `{ "error": "..." }`.
 
 A username is 3 to 20 lowercase letters, numbers or hyphens, starting with a letter or number, and belongs to one account. `GET /v1/usernames/{username}` replies `{ "available": true }` to anyone. Sign-up requires one, and `POST /v1/account/username` sets it once for an account that has none. Both reply 409 when the username is taken.
 
-The server checks every definition against the rules above and refuses one that breaks them. It keeps only
+The server checks every scorecard against the rules above and refuses one that breaks them. It keeps only
 the fields listed here.

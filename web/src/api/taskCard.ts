@@ -53,7 +53,7 @@ export const MAX_CRITERIA = 12;
 const MAX_CRITERION_LENGTH = 160;
 
 /**
- * One task definition, checked against the rules in docs/TASK_DEFINITION.md, with only the
+ * One task scorecard, checked against the rules in docs/TASK_SCORECARD.md, with only the
  * listed fields kept. The real server does the same to every one it is sent. Throws on
  * one that breaks a rule.
  */
@@ -197,7 +197,7 @@ export function readTaskCard(raw: unknown): TaskCard {
 export function readTaskCards(body: unknown): TaskCard[] {
   const cards = (body as { cards?: unknown } | null)?.cards;
   if (!Array.isArray(cards) || cards.length < 1 || cards.length > MAX_CARDS)
-    throw new Error(`Send 1 to ${MAX_CARDS} task definitions.`);
+    throw new Error(`Send 1 to ${MAX_CARDS} task scorecards.`);
   return cards.map(readTaskCard);
 }
 

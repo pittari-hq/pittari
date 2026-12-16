@@ -1,14 +1,14 @@
 # API contract
 
-The hosted server in [`server/`](../server) implements [Task definitions](#task-definitions-cli-and-web), [Upload (CLI)](#upload-cli) and [Accounts and claiming](#accounts-and-claiming-web), except quote requests, and the two `GET` calls in [Listing](#listing-web). The rest isn't built yet, apart from the GitHub App client. This page is the contract the CLI ([`cli/src/pittari/client.py`](../cli/src/pittari/client.py)) and the web app ([`web/src/api/awsHttpBackend.ts`](../web/src/api/awsHttpBackend.ts)) are written against. The types are in [`web/src/api/types.ts`](../web/src/api/types.ts).
+The hosted server in [`server/`](../server) implements [Task scorecards](#task-scorecards-cli-and-web), [Upload (CLI)](#upload-cli) and [Accounts and claiming](#accounts-and-claiming-web), except quote requests, and the two `GET` calls in [Listing](#listing-web). The rest isn't built yet, apart from the GitHub App client. This page is the contract the CLI ([`cli/src/pittari/client.py`](../cli/src/pittari/client.py)) and the web app ([`web/src/api/awsHttpBackend.ts`](../web/src/api/awsHttpBackend.ts)) are written against. The types are in [`web/src/api/types.ts`](../web/src/api/types.ts).
 
-Scope: the seller side, from upload to a ready listing. There is no buyer-facing API for listings. Buyers never reach a seller, or a listing, through this API. [Task definitions](#task-definitions-cli-and-web) are the one exception: they are public, and a buyer can send a request to a card's owner.
+Scope: the seller side, from upload to a ready listing. There is no buyer-facing API for listings. Buyers never reach a seller, or a listing, through this API. [Task scorecards](#task-scorecards-cli-and-web) are the one exception: they are public, and a buyer can send a request to a card's owner.
 
 ## Rules the backend must keep
 
 1. **Redaction is server-side.** The CLI removes the secrets it recognizes (API keys, tokens, private keys, passwords in known shapes) and nothing else. Treat every bundle as still containing secrets and personal data: encrypt at rest, restrict access, and redact before anything is shown to a buyer.
-2. **A task's code comes with its upload.** `pittari upload` sends, for each task definition, the git history reachable from its `endCommit`, the commit it started from, uncommitted changes when the checkout is still on `endCommit`, and up to 20 pull requests found for its 30 newest commits, read with the seller's own `gh` sign-in (see [BUNDLE_SPEC.md](BUNDLE_SPEC.md)). The history goes as it is: the CLI names the files with a secret in some version, but can't remove them without rewriting commits. History holds code and secrets that were deleted since, and other people's names and emails. Pull requests, reviews and comments hold GitHub usernames and what people wrote. Rule 1 covers all of it: redact secrets, emails, names and usernames before anything is shown to a buyer. The GitHub App below is for whole repos and isn't used by the upload.
-3. **Buyers and sellers are never connected.** No endpoint returns a seller's name, email or GitHub login to a buyer, and no endpoint lets a buyer send a message to a seller. Task definitions are the exception: a card's public page shows its owner's name and profile ID, and takes a request for the owner. It never shows the owner's account ID or full email address. If the owner signed up without a name, the name is the part of their email address before the @.
+2. **A task's code comes with its upload.** `pittari upload` sends, for each task scorecard, the git history reachable from its `endCommit`, the commit it started from, uncommitted changes when the checkout is still on `endCommit`, and up to 20 pull requests found for its 30 newest commits, read with the seller's own `gh` sign-in (see [BUNDLE_SPEC.md](BUNDLE_SPEC.md)). The history goes as it is: the CLI names the files with a secret in some version, but can't remove them without rewriting commits. History holds code and secrets that were deleted since, and other people's names and emails. Pull requests, reviews and comments hold GitHub usernames and what people wrote. Rule 1 covers all of it: redact secrets, emails, names and usernames before anything is shown to a buyer. The GitHub App below is for whole repos and isn't used by the upload.
+3. **Buyers and sellers are never connected.** No endpoint returns a seller's name, email or GitHub login to a buyer, and no endpoint lets a buyer send a message to a seller. Task scorecards are the exception: a card's public page shows its owner's name and profile ID, and takes a request for the owner. It never shows the owner's account ID or full email address. If the owner signed up without a name, the name is the part of their email address before the @.
 4. **A listing belongs to one account.** Every `/v1/listings/*` call must check the caller owns the listing. A claim token can be attached once.
 5. **Nothing of a task is offered to buyers until its `listed` is true.** It is false on every new task, and the seller sets it task by task.
 6. **Agreements come before uploads.** The web app shows how it works, then the agreements, and only then the CLI command. Both are kept on the account. Someone who runs the CLI first goes through the same two steps when they open its link, before any repo can be connected.
@@ -26,9 +26,9 @@ export PITTARI_API_URL=https://api.pittari.com
 
 The CLI refuses any API URL or upload URL that is not `https`, except `localhost` for development.
 
-## Task definitions (CLI and web)
+## Task scorecards (CLI and web)
 
-A task definition is a short summary of one piece of work. It becomes public when an account claims it. It holds no code and no session text. Its fields, their rules and every call are in [TASK_DEFINITION.md](TASK_DEFINITION.md). The code and the API paths still call one a card. This section says how the server applies them.
+A task scorecard is a short summary of one piece of work. It becomes public when an account claims it. It holds no code and no session text. Its fields, their rules and every call are in [TASK_SCORECARD.md](TASK_SCORECARD.md). The code and the API paths still call one a card. This section says how the server applies them.
 
 | Endpoint | Method | Who | Notes |
 | :--- | :--- | :--- | :--- |
@@ -52,7 +52,7 @@ A task definition is a short summary of one piece of work. It becomes public whe
 
 ## Requests, checking and payment
 
-A buyer asks for the work behind one task definition, with their own criteria and a price. The seller checks the task on their machine, uploads it so Pittari can check it too, and accepts or declines. Accepting is the seller's approval to share that upload with that buyer once they pay. The rules are in [`server/src/requests.ts`](../server/src/requests.ts), [`verification.ts`](../server/src/verification.ts), [`payments.ts`](../server/src/payments.ts) and [`admin.ts`](../server/src/admin.ts).
+A buyer asks for the work behind one task scorecard, with their own criteria and a price. The seller checks the task on their machine, uploads it so Pittari can check it too, and accepts or declines. Accepting is the seller's approval to share that upload with that buyer once they pay. The rules are in [`server/src/requests.ts`](../server/src/requests.ts), [`verification.ts`](../server/src/verification.ts), [`payments.ts`](../server/src/payments.ts) and [`admin.ts`](../server/src/admin.ts).
 
 | Path | Method | Who | Does |
 | :--- | :--- | :--- | :--- |
@@ -74,7 +74,7 @@ A buyer asks for the work behind one task definition, with their own criteria an
 - **Checking.** When an upload is complete and has an owner, the server starts the verifier with `{ uploadId, bundleSha256, sizeBytes, tasks: [{ cardId, fingerprint }], request? }`. The verifier is a separate function with its own role: it can read that bundle, call Anthropic, and send its report back to the API function. It can't read or write the table. It runs the CLI's own scoring code on the bundle. For each task whose session matches the card's fingerprint, the server replaces the card's `work`, `scores`, `rubric`, `counts`, `estimate` and `reviewedBy` with the verifier's and sets `verified`. The title, summary and acceptance criteria stay as the seller wrote them.
 - **An upload for a request** (`requestId` on `POST /v1/uploads`) belongs to the task's owner as soon as it is complete, with no claim link to open, whichever account's CLI sent it. Its report also fills in `met` for each of the request's criteria.
 - **Paid means paid.** A request is marked paid only by Stripe's signed call, for the full offer, on a request the seller accepted. After that it can't be declined, its results can't change, and its task and its owner's account can't be deleted until the seller is paid.
-- **The price.** The buyer pays the offer. The seller gets all of it. Pittari takes no fee and pays Stripe's.
+- **The price.** The buyer pays the offer. The seller gets it minus Stripe's payment and payout fees. Pittari takes no fee of its own.
 
 ## Upload (CLI)
 
@@ -120,9 +120,9 @@ Starts an upload. With `Authorization: Bearer <token>` from a signed-in CLI, the
 }
 ```
 
-The server keeps a checked summary of the manifest: counts, projects, and for each task definition its id, `commitCount`, `pullRequestCount` (null when the CLI couldn't look them up) and whether its history came. One upload holds at most 100 task definitions; more gets HTTP 413.
+The server keeps a checked summary of the manifest: counts, projects, and for each task scorecard its id, `commitCount`, `pullRequestCount` (null when the CLI couldn't look them up) and whether its history came. One upload holds at most 100 task scorecards; more gets HTTP 413.
 
-A task definition counts only in the newest upload that holds it, by when the upload was made. Listings leave a replaced task out of older uploads. Once an account gets an upload that leaves an older one holding nothing, the server tags the older upload's bundle and manifest `state=replaced`, and a bucket rule deletes them a day later. The record goes 2 days later.
+A task scorecard counts only in the newest upload that holds it, by when the upload was made. Listings leave a replaced task out of older uploads. Once an account gets an upload that leaves an older one holding nothing, the server tags the older upload's bundle and manifest `state=replaced`, and a bucket rule deletes them a day later. The record goes 2 days later.
 
 `uploadToken` authorizes only this upload. `claimUrl` is the link an older CLI prints when the upload finishes, so it must open the web app (`app.pittari.com`). A signed-in CLI gets it too and doesn't need it. `claimToken` must be unguessable: the first account to continue from `claimUrl` owns the listing. An upload over the size limit gets HTTP 413, and one over the daily limit gets 429.
 

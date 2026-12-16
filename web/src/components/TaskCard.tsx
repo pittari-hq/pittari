@@ -14,7 +14,7 @@ const BARS = [
 ] as const;
 
 const TICKS = 50;
-// The drawing's own colors, as docs/TASK_DEFINITION.md gives them.
+// The drawing's own colors, as docs/TASK_SCORECARD.md gives them.
 const ACCENT = "#9aa8ff";
 const LINE = "#2b2d32";
 
@@ -324,7 +324,7 @@ function CompactCard({ card, note }: { card: Card; note?: ReactNode }) {
 }
 
 /**
- * A task definition, drawn. `full` is the share size; `compact` is a row in a list. `note`
+ * A task scorecard, drawn. `full` is the share size; `compact` is a row in a list. `note`
  * is a small extra at the end of a compact one, such as its number of requests.
  */
 export function TaskCard({

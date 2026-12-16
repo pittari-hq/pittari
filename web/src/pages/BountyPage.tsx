@@ -30,7 +30,7 @@ export const SUBMISSION_STATUS: Record<
   rejected: { label: "Not accepted", className: "text-mute" },
 };
 
-/** The person picks which of their task definitions answers the bounty. */
+/** The person picks which of their task scorecards answers the bounty. */
 function Submission({
   bounty,
   onChange,
@@ -192,7 +192,7 @@ export function BountyPage() {
 
       <section className="mt-9">
         <h2 className="mb-2.5 text-[13px] text-mute">
-          {bounty.submission ? "Your submission" : "Choose a task definition"}
+          {bounty.submission ? "Your submission" : "Choose a task scorecard"}
         </h2>
         <Submission bounty={bounty} onChange={setBounty} />
       </section>

@@ -1,6 +1,6 @@
-"""What `pittari upload` sends for each task definition: its sessions, its code and its pull requests.
+"""What `pittari upload` sends for each task scorecard: its sessions, its code and its pull requests.
 
-A task definition names one session. The upload holds that session and the subagent
+A task scorecard names one session. The upload holds that session and the subagent
 sessions it started, the history of the repo it ran in up to the task's last commit,
 the commit it started from, what was left uncommitted, and the pull requests its
 commits are in. That is what's needed to set the task up again and check it.
@@ -8,7 +8,7 @@ Secrets are taken out of all of it before anything is packed.
 
 Bundle paths, next to the session tables:
 
-    task-definitions/<task id>.json     the definition, as saved
+    task-definitions/<task id>.json     the scorecard, as saved
     code/<repo fingerprint>/history.bundle   git bundle with refs/tasks/<task id> per task
     code/<repo fingerprint>/changes.patch    uncommitted changes, when the checkout is still on the task's commit
     pulls/<task id>.json                pull requests holding the task's commits
@@ -30,7 +30,7 @@ SESSION_FIELDS = ("agent", "session_id", "started_at", "ended_at", "repo_root", 
 class Task:
     card: dict
     session: dict | None = None  # the fields in SESSION_FIELDS, once the session is found
-    matches: bool = False  # the session still holds what the definition was made from
+    matches: bool = False  # the session still holds what the scorecard was made from
     subagents: int = 0
     code: gitdata.TaskCode | None = None  # `base` and `end` are the ids in the bundle
     # The same two commits as the checkout names them, when taking a secret out changed their ids.
@@ -70,13 +70,13 @@ class Prepared:
 
 
 class TaskSink:
-    """A collector sink that passes on only the sessions of the given task definitions."""
+    """A collector sink that passes on only the sessions of the given task scorecards."""
 
     def __init__(self, definitions: list[dict], inner, sessions: dict[str, tuple[str, str]] | None = None) -> None:
         self.tasks = {d["id"]: Task(d) for d in definitions}
         self.inner = inner
         self.keys: set[tuple[str, str]] = set()
-        # The session each definition was made from, as the quote saved it.
+        # The session each scorecard was made from, as the quote saved it.
         self.named = {key: self.tasks[i] for i, key in (sessions or {}).items() if i in self.tasks}
         self.parents: dict[tuple[str, str], Task] = dict(self.named)
         # Every session passed on, and the task it goes with.
@@ -96,7 +96,7 @@ class TaskSink:
                 return
             matches = cards.fingerprint(steps) == task.card.get("fingerprint")
             if task.session:
-                # Another copy of the same session: keep the one the definition was made from.
+                # Another copy of the same session: keep the one the scorecard was made from.
                 if task.matches or not matches:
                     return
                 old = (task.session["agent"], str(task.session["session_id"]))
@@ -111,7 +111,7 @@ class TaskSink:
         self.inner.write(session, turns, steps, runs)
 
     def _by_opening(self, agent: str, sid: str, steps: list[dict]) -> Task | None:
-        """For definitions saved without their session: any copy of the session will do, the exact one best."""
+        """For scorecards saved without their session: any copy of the session will do, the exact one best."""
         task = self.tasks.get(cards.card_id(agent, cards.opening(steps))) or self.tasks.get(cards.session_card_id(agent, sid))
         if task is None or task in self.named.values():
             return None
@@ -185,10 +185,10 @@ def read_code(
 
 
 def files(prepared: Prepared, folder: Path) -> dict[str, Path]:
-    """Every file to add to the bundle, by its path there. Writes the definitions and pull requests into `folder`."""
+    """Every file to add to the bundle, by its path there. Writes the scorecards and pull requests into `folder`."""
     out: dict[str, Path] = {}
     for t in prepared.tasks:
-        # A stand-in made from a buyer's request, for a definition no longer saved here, isn't a definition to send.
+        # A stand-in made from a buyer's request, for a scorecard no longer saved here, isn't a scorecard to send.
         if not cards.problems(t.card):
             path = folder / "task-definitions" / f"{t.id}.json"
             path.parent.mkdir(parents=True, exist_ok=True)

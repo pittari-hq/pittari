@@ -5,7 +5,7 @@ import type { MyCard } from "../api";
 import { agentLine } from "./TaskCard";
 import { cx } from "./ui";
 
-/** A search box that drops down the person's own task definitions, to pick one. */
+/** A search box that drops down the person's own task scorecards, to pick one. */
 export function CardPicker({
   cards,
   value,
@@ -81,7 +81,7 @@ export function CardPicker({
       />
       <input
         role="combobox"
-        aria-label="Choose a task definition"
+        aria-label="Choose a task scorecard"
         aria-expanded={open}
         aria-controls={`${id}-list`}
         aria-autocomplete="list"
@@ -90,7 +90,7 @@ export function CardPicker({
         }
         autoComplete="off"
         spellCheck={false}
-        placeholder="Search your task definitions"
+        placeholder="Search your task scorecards"
         value={query ?? value?.task.title ?? ""}
         onFocus={(e) => {
           e.target.select();
@@ -135,20 +135,20 @@ export function CardPicker({
             <div className="flex items-center justify-between gap-4 px-4 py-3.5 text-sm text-mute">
               {cards.length === 0 ? (
                 <>
-                  No task definitions yet
+                  No task scorecards yet
                   <Link to="/" className="text-paper hover:underline">
                     Your profile
                   </Link>
                 </>
               ) : (
-                "No matching task definitions"
+                "No matching task scorecards"
               )}
             </div>
           )}
           <ul
             id={`${id}-list`}
             role="listbox"
-            aria-label="Your task definitions"
+            aria-label="Your task scorecards"
           >
             {matches.map((card, i) => (
               <li

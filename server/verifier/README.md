@@ -1,6 +1,6 @@
 # Verifier
 
-The only code that reads an upload. The server hands it a job (one upload, its owner's task definitions, maybe a buyer's request) and gets a report back. The check itself is [`cli/src/pittari/verify.py`](../../cli/src/pittari/verify.py), so a session is scored by the same code that made its quote.
+The only code that reads an upload. The server hands it a job (one upload, its owner's task scorecards, maybe a buyer's request) and gets a report back. The check itself is [`cli/src/pittari/verify.py`](../../cli/src/pittari/verify.py), so a session is scored by the same code that made its quote.
 
 | File | What it is |
 | :--- | :--- |

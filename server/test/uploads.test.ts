@@ -352,7 +352,7 @@ test("keeps only a checked summary of the manifest for the claim page", async ()
   assert.equal(first.projects[0].id, second.projects[0].id);
 });
 
-test("keeps which task definitions an upload holds, and how much came with each", async () => {
+test("keeps which task scorecards an upload holds, and how much came with each", async () => {
   const { start, records } = setup();
   const id = (n: number) => `tc_${String(n).padStart(24, "0")}`;
   await start({

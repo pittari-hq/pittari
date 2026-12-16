@@ -90,7 +90,7 @@ export function world(options: { payments?: boolean; admins?: string[] } = {}) {
     return body.accessToken as string;
   }
 
-  /** Sends task definitions and gives them to this account, the way the CLI and then the claim page would. */
+  /** Sends task scorecards and gives them to this account, the way the CLI and then the claim page would. */
   async function give(token: string, sent: unknown[] = [CARD]) {
     const { body } = await call("POST", "/v1/cards", { cards: sent });
     return call("POST", `/v1/card-claims/${body.claimToken}/attach`, undefined, token);

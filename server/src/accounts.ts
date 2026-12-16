@@ -76,7 +76,7 @@ export interface UserRecord {
   uploads?: Set<string>;
   /** What public pages call this account, so they never show its id or email. Older accounts get one when next seen. */
   profileId?: string;
-  /** Ids of the task definitions this account holds. */
+  /** Ids of the task scorecards this account holds. */
   cards?: Set<string>;
   /** When whoever holds the account proved the address is theirs, by opening a link sent to it. */
   emailConfirmedAt?: string;
@@ -165,7 +165,7 @@ export interface AccountOptions {
   now?: () => Date;
   /** Only tests change this: the real cost makes each sign-in take a moment. */
   passwordCost?: number;
-  /** Marks an upload whose task definitions all came again in a newer one, so its files are deleted. */
+  /** Marks an upload whose task scorecards all came again in a newer one, so its files are deleted. */
   retireUpload?: (upload: UploadRecord, replacedBy: string, at: Date) => Promise<void>;
   /** Has Pittari check an upload that just got an owner. */
   verify?: (upload: UploadRecord) => Promise<void>;
@@ -176,7 +176,7 @@ export interface AccountOptions {
 }
 
 /**
- * A task definition counts only in the newest upload that holds it: uploading a task again replaces it.
+ * A task scorecard counts only in the newest upload that holds it: uploading a task again replaces it.
  * `kept` is what each upload still holds. `replaced` names, for each upload that holds nothing anymore,
  * the newer upload that took its place.
  */
@@ -214,7 +214,7 @@ async function ownedBy(
 
 /**
  * Gives an upload to an account, from a claim link or from a signed-in CLI. Pittari then checks it,
- * and older uploads whose task definitions all came again are deleted; a failure there only delays
+ * and older uploads whose task scorecards all came again are deleted; a failure there only delays
  * that. Returns the account's uploads, or null when another account has this one.
  */
 export async function giveUpload(
@@ -295,7 +295,7 @@ function toListing(upload: UploadRecord, claimToken = "", tasks = upload.summary
     processingStages: [],
     processingEtaText: "",
     tasks: [],
-    // The task definitions whose sessions and code came in this upload.
+    // The task scorecards whose sessions and code came in this upload.
     taskDefinitions: tasks,
     buyerSamples: [],
   };

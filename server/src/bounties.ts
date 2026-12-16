@@ -13,7 +13,7 @@ import LIST from "./bounties.json" with { type: "json" };
 import RUBRIC from "../../cli/src/pittari/rubric.json" with { type: "json" };
 
 export interface Bounty {
-  /** Lowercase letters, digits and underscores. A task definition names the bounty it matched by this. */
+  /** Lowercase letters, digits and underscores. A task scorecard names the bounty it matched by this. */
   id: string;
   /** What buyers want, in a few words. Shown beside a matching task. */
   title: string;

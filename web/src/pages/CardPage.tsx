@@ -367,8 +367,8 @@ function RequestRow({
           }}
         >
           <p className="text-sm text-mute">
-            If {buyer.name} pays {formatUsd(offerUsd)}, Pittari sends them
-            the sessions and code you uploaded for this task.
+            If {buyer.name} pays {formatUsd(offerUsd)}, Pittari sends them the
+            sessions and code you uploaded for this task.
           </p>
         </Confirm>
       )}
@@ -477,7 +477,7 @@ export function CardPage() {
           <Loading />
         ) : (
           <h1 className="pt-16 text-center font-display text-[26px] font-semibold">
-            Task definition not found
+            Task scorecard not found
           </h1>
         )}
       </AppShell>
@@ -495,7 +495,7 @@ export function CardPage() {
           className="mb-6 inline-flex items-center gap-1.5 text-[13px] text-mute transition-colors hover:text-paper"
         >
           <ArrowLeft className="size-3.5" aria-hidden />
-          Task definitions
+          Task scorecards
         </Link>
       )}
       <TaskCard card={card} />
@@ -591,8 +591,8 @@ export function CardPage() {
       )}
       {dialog === "delete" && (
         <ConfirmDelete
-          title="Delete this task definition?"
-          confirm="Delete task definition"
+          title="Delete this task scorecard?"
+          confirm="Delete task scorecard"
           onClose={() => setDialog(null)}
           onDelete={async () => {
             await api.deleteCard(card.id);

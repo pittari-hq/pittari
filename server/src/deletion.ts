@@ -31,7 +31,7 @@ export function createDeletion(options: DeletionOptions) {
   const now = options.now ?? (() => new Date());
 
   /**
-   * Deletes every upload the account holds. Its task definitions stay, but none is Verified
+   * Deletes every upload the account holds. Its task scorecards stay, but none is Verified
    * anymore: the mark stood for data Pittari no longer has.
    */
   async function erase(user: UserRecord, at: Date): Promise<void> {

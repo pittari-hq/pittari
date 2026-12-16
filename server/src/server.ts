@@ -21,11 +21,11 @@ export interface ServerOptions {
   secret: string;
   log?: (line: string) => void;
   now?: () => number;
-  /** Leaves task definitions with the web app on this machine. False when it didn't take them. */
+  /** Leaves task scorecards with the web app on this machine. False when it didn't take them. */
   handOver?: (claimToken: string, body: string) => Promise<boolean>;
 }
 
-/** Where the web app's dev server takes task definitions, as `pittari continue --local-preview` leaves them. */
+/** Where the web app's dev server takes task scorecards, as `pittari continue --local-preview` leaves them. */
 const PREVIEW_PATH = "/__pittari/preview";
 const ON_THIS_MACHINE = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
@@ -113,15 +113,15 @@ export function createHandler(options: ServerOptions) {
 
     // The same answer the hosted API gives, so a quote can be tried against this server: `--api-url http://localhost:8787`.
     if (req.method === "GET" && path === "/v1/rubric") return { status: 200, body: LATEST_RUBRIC };
-    // So can the upload. This server keeps nothing: it checks the task definitions as the hosted API
+    // So can the upload. This server keeps nothing: it checks the task scorecards as the hosted API
     // does, then leaves them with the web app on this machine, which shows them at the link.
     if (req.method === "POST" && path === "/v1/cards") {
       const sent = (await readJson(req, MAX_CARDS_BYTES)).cards;
       if (!Array.isArray(sent) || sent.length < 1 || sent.length > MAX_CARDS_PER_CALL) {
-        throw new HttpError(400, `cards must be a list of 1 to ${MAX_CARDS_PER_CALL} task definitions.`);
+        throw new HttpError(400, `cards must be a list of 1 to ${MAX_CARDS_PER_CALL} task scorecards.`);
       }
       const cardIds = sent.map((card, i) => readCard(card, `cards[${i}]`).id);
-      if (new Set(cardIds).size !== cardIds.length) throw new HttpError(400, "Each task definition needs a unique ID.");
+      if (new Set(cardIds).size !== cardIds.length) throw new HttpError(400, "Each task scorecard needs a unique ID.");
       const claimToken = `ccl_${randomBytes(9).toString("base64url")}`;
       const body = JSON.stringify({ cards: sent });
       let claimUrl = `${webOrigin}/claim/${claimToken}`;

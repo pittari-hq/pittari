@@ -1,4 +1,4 @@
-/** Task definitions in DynamoDB, in the same table as accounts and uploads. An item's `id` says what it is. */
+/** Task scorecards in DynamoDB, in the same table as accounts and uploads. An item's `id` says what it is. */
 import { ConditionalCheckFailedException, DynamoDBClient, TransactionCanceledException } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient, GetCommand, PutCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import type { CardStorage, StoredCard, TaskCard } from "./cards.ts";

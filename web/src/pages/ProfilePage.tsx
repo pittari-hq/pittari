@@ -5,7 +5,7 @@ import { CardList } from "../components/CardList";
 import { AppShell } from "../components/Shell";
 import { Loading } from "../components/ui";
 
-/** A person's username and task definitions, for anyone with the link. */
+/** A person's username and task scorecards, for anyone with the link. */
 export function ProfilePage() {
   const { profileId = "" } = useParams();
   const [profile, setProfile] = useState<PublicProfile | null | undefined>(
@@ -44,7 +44,7 @@ export function ProfilePage() {
               <CardList cards={profile.cards} linked />
             ) : (
               <p className="rounded-xl border border-dashed border-line px-4 py-6 text-center text-sm text-dim">
-                No task definitions yet
+                No task scorecards yet
               </p>
             )}
           </div>

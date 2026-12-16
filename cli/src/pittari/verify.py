@@ -1,7 +1,7 @@
-"""Pittari's own check of an upload: is each task's session the one its definition was made from, and what does it score?
+"""Pittari's own check of an upload: is each task's session the one its scorecard was made from, and what does it score?
 
-A task definition is its sender's word until this has run. The check opens one uploaded bundle,
-finds each task's session in it, confirms the session is the one the definition commits to, and
+A task scorecard is its sender's word until this has run. The check opens one uploaded bundle,
+finds each task's session in it, confirms the session is the one the scorecard commits to, and
 then does what `pittari quote` did on the seller's computer: the same facts, the same questions,
 the same scoring, with Pittari's model answering instead of the seller's agent. For a buyer's
 request it also judges the buyer's criteria against the session and the code, with the prompt
@@ -51,10 +51,10 @@ _REPO = re.compile(r"^[0-9a-f]{16}$")
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 # What the uploader is told. Short, plain, and nothing about how the check works inside.
-NOT_IN_UPLOAD = "This upload doesn't hold this task definition's session."
-OTHER_DEFINITION = "This upload was made from a different version of this task definition."
-OTHER_SESSION = "The session in this upload isn't the one this task definition was made from."
-SESSION_GREW = "This session has more in it than when the task definition was made, so it can't be verified as it is."
+NOT_IN_UPLOAD = "This upload doesn't hold this task scorecard's session."
+OTHER_DEFINITION = "This upload was made from a different version of this task scorecard."
+OTHER_SESSION = "The session in this upload isn't the one this task scorecard was made from."
+SESSION_GREW = "This session has more in it than when the task scorecard was made, so it can't be verified as it is."
 NO_PROMPTS = "This session has no messages from a person, so there is nothing to review."
 NO_REVIEW = "Pittari couldn't review this session. Upload it again to retry."
 UNREADABLE_TASK = "Pittari couldn't read this task's session."
@@ -210,7 +210,7 @@ def _starts_with(steps: list[dict], fingerprint: str) -> bool:
 def _session_of(bundle: _Bundle, wanted: dict) -> tuple[dict, dict, list[dict]]:
     """The manifest row, session and steps for one task of the job, once the session is known to be the right one.
 
-    Three things have to agree: the fingerprint Pittari holds for the task definition (the job's),
+    Three things have to agree: the fingerprint Pittari holds for the task scorecard (the job's),
     the one the upload says it was made for (the manifest's), and the one worked out here from the
     session text in the bundle. The last is the check that counts: the first two are only claims.
     """

@@ -8,11 +8,14 @@ last finished part instead of starting again.
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import os
 import random
 import re
 import secrets
+import ssl
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -52,6 +55,28 @@ def require_safe_url(url: str, what: str) -> None:
     raise NetworkError(f"Refusing to use {what} {url!r}: it must be an https URL.")
 
 
+@functools.cache
+def tls() -> ssl.SSLContext:
+    """Which certificates https trusts.
+
+    The built program carries its own OpenSSL, which looks for certificates where they were on the
+    computer that built it. So on Mac and Windows it uses the system's own (which also covers company
+    networks that add their own), and elsewhere the list that comes with certifi.
+    """
+    if sys.platform in ("darwin", "win32"):
+        try:
+            import truststore
+
+            return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        except Exception:  # an old system the library can't read: fall back to the list below
+            pass
+    if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
+        return ssl.create_default_context()  # the person named their own
+    import certifi
+
+    return ssl.create_default_context(cafile=certifi.where())
+
+
 def _json_request(url: str, method: str, body: dict | None = None, token: str | None = None, timeout: float = 30) -> dict:
     headers = {"accept": "application/json", "user-agent": f"pittari-cli/{__version__}"}
     data = None
@@ -62,7 +87,7 @@ def _json_request(url: str, method: str, body: dict | None = None, token: str | 
         headers["authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout, context=tls()) as r:
             raw = r.read()
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as e:
@@ -82,7 +107,7 @@ def _put_part(url: str, data: bytes, timeout: float = 120) -> str:
     """PUT one part to object storage and return its ETag."""
     req = urllib.request.Request(url, data=data, method="PUT", headers={"content-length": str(len(data))})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout, context=tls()) as r:
             etag = r.headers.get("ETag")
             if not etag:
                 raise NetworkError("Object storage did not return an ETag for the part")
@@ -341,7 +366,7 @@ def _uploaded_path() -> Path:
 
 
 def uploaded(cfg: Config) -> dict[str, str]:
-    """The task definitions already uploaded to this API: id -> the fingerprint of the session that went."""
+    """The task scorecards already uploaded to this API: id -> the fingerprint of the session that went."""
     try:
         held = json.loads(_uploaded_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -351,7 +376,7 @@ def uploaded(cfg: Config) -> dict[str, str]:
 
 
 def note_uploaded(cfg: Config, manifest: dict) -> None:
-    """Remember the task definitions in a finished upload, so the next run doesn't send them again."""
+    """Remember the task scorecards in a finished upload, so the next run doesn't send them again."""
     try:
         held = json.loads(_uploaded_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -525,7 +550,7 @@ VERIFY_FINISHED = ("done", "failed")
 
 
 def get_request(cfg: Config, request_id: str) -> dict:
-    """A buyer's request, by the id the seller was emailed: its title, criteria, offer and task definition."""
+    """A buyer's request, by the id the seller was emailed: its title, criteria, offer and task scorecard."""
     if not REQUEST_ID.match(request_id or ""):
         raise ApiError(404, "Request not found.")
     api = cfg.effective_api_url.rstrip("/")
@@ -635,7 +660,7 @@ def create_local_preview_claim(cfg: Config, artifact: BundleArtifact) -> dict:
     }
 
 
-# --- task definitions ---------------------------------------------------------------
+# --- task scorecards ---------------------------------------------------------------
 
 
 RUBRIC_TIMEOUT_S = 3
@@ -649,7 +674,7 @@ def fetch_rubric(cfg: Config) -> dict:
 
 
 def upload_cards(cfg: Config, cards: list[dict], sleep: Callable[[float], None] = time.sleep) -> dict:
-    """Send task definitions, and nothing else, to Pittari. Returns the link that adds them to a profile."""
+    """Send task scorecards, and nothing else, to Pittari. Returns the link that adds them to a profile."""
     api = cfg.effective_api_url.rstrip("/")
     require_safe_url(api, "the upload server")
     result = _retry(lambda: _json_request(f"{api}/v1/cards", "POST", {"cards": cards}), sleep=sleep, attempts=3)

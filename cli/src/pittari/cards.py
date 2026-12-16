@@ -1,7 +1,7 @@
-"""Task definitions: a short public summary of one session, made on this machine.
+"""Task scorecards: a short public summary of one session, made on this machine.
 
-A definition says what was attempted, which agent and model attempted it, how the model did and how
-large the work was. It holds no code and no session text. The format is in docs/TASK_DEFINITION.md.
+A scorecard says what was attempted, which agent and model attempted it, how the model did and how
+large the work was. It holds no code and no session text. The format is in docs/TASK_SCORECARD.md.
 (The code calls one a card, its first name.)
 
 Three steps, kept apart on purpose:
@@ -46,10 +46,10 @@ MIN_LINES = 20
 # The picking: far more sessions are kept in memory than are asked for, so work a subagent did can
 # still be added to its parent before the ranking is final, and the review has enough to choose from.
 _KEEP = 60
-# No more than this many of the definitions asked for may come from one project, while others have something to offer.
+# No more than this many of the scorecards asked for may come from one project, while others have something to offer.
 PER_PROJECT = 2
 # Sessions are reviewed this many at once, strongest first. The reviewing stops after a batch that
-# changes nothing about which definitions are kept, so the reviewer and not a word pattern has the
+# changes nothing about which scorecards are kept, so the reviewer and not a word pattern has the
 # last say, and no fixed number decides how many sessions get a review.
 BATCH = 8
 # A gap longer than this between two steps is time away, not time working.
@@ -127,7 +127,7 @@ def opening(steps: list[dict]) -> str:
 
 
 def fingerprint(steps: list[dict]) -> str:
-    """A SHA-256 of the session's content. It commits a definition to one session without revealing it."""
+    """A SHA-256 of the session's content. It commits a scorecard to one session without revealing it."""
     h = hashlib.sha256()
     for s in steps:
         row = [s.get("role"), s.get("kind"), s.get("text"), s.get("tool_name"), s.get("tool_input"), s.get("tool_output")]
@@ -242,7 +242,7 @@ _bundled: R.Rubric | None = None
 
 
 def score(f: Facts, r: review.Review, rub: R.Rubric | None = None) -> dict:
-    """The scores and the answers they came from. See docs/TASK_DEFINITION.md for what each means."""
+    """The scores and the answers they came from. See docs/TASK_SCORECARD.md for what each means."""
     global _bundled
     if rub is None:
         rub = _bundled = _bundled or R.bundled()
@@ -275,7 +275,7 @@ def bounty(rub: R.Rubric, r: review.Review, frontier: int) -> R.Bounty | None:
 
 
 def estimate(frontier: int, match: R.Bounty | None = None) -> dict[str, int]:
-    """A rough value range for the task behind a definition, from its FrontierScore. Not an offer.
+    """A rough value range for the task behind a scorecard, from its FrontierScore. Not an offer.
 
     A task that matches a bounty is worth at least what buyers pay for that kind of work.
     """
@@ -290,12 +290,12 @@ def estimate(frontier: int, match: R.Bounty | None = None) -> dict[str, int]:
 
 
 def card_id(agent: str, opening_hash: str) -> str:
-    """One id for a task, whichever copy of its session it was made from, so a newer definition replaces the older."""
+    """One id for a task, whichever copy of its session it was made from, so a newer scorecard replaces the older."""
     return "tc_" + hashlib.sha256(f"{agent}\n{opening_hash}".encode()).hexdigest()[:24]
 
 
 def session_card_id(agent: str, session_id: str) -> str:
-    """The id definitions had before 0.3, made from the session's id."""
+    """The id scorecards had before 0.3, made from the session's id."""
     return "tc_" + hashlib.sha256(f"{agent}\n{session_id}".encode()).hexdigest()[:24]
 
 
@@ -359,7 +359,7 @@ def _count(v) -> bool:
 
 
 def problems(card: dict) -> list[str]:
-    """What breaks the format's rules. Empty when the definition is valid. The server checks the same things."""
+    """What breaks the format's rules. Empty when the scorecard is valid. The server checks the same things."""
     out: list[str] = []
 
     def need(ok: bool, what: str) -> None:
@@ -476,7 +476,7 @@ class CardSink:
         # A resumed or forked session repeats the one it came from. Keep the stronger of the two.
         ids: set[str] = set()
         distinct = [c for c in ranked if not (c.facts.id in ids or ids.add(c.facts.id))]
-        # One project gets the same share of each batch as it may have of the definitions kept.
+        # One project gets the same share of each batch as it may have of the scorecards kept.
         share = max(1, BATCH * PER_PROJECT // self.limit)
         ordered: list[Candidate] = []
         while distinct:
@@ -495,9 +495,9 @@ def make(
     rub: R.Rubric | None = None,
     remembered: Path | None = None,
 ) -> list[dict]:
-    """Review sessions a batch at a time and build their definitions. The `limit` best are returned, highest FrontierScore first.
+    """Review sessions a batch at a time and build their scorecards. The `limit` best are returned, highest FrontierScore first.
 
-    The reviewing stops after a batch that changes nothing about which definitions are kept. With no
+    The reviewing stops after a batch that changes nothing about which scorecards are kept. With no
     `limit`, every session is reviewed. `remembered` is the folder of reviews already made.
     """
     rub = rub or R.bundled()
@@ -540,13 +540,13 @@ def save(card: dict, folder: Path) -> Path:
     return path
 
 
-# Which session each saved definition came from. It stays on this computer: `pittari upload` reads it
+# Which session each saved scorecard came from. It stays on this computer: `pittari upload` reads it
 # to send that exact session.
 SESSIONS_FILE = "sessions.json"
 
 
 def replace_all(made: list[dict], folder: Path, sessions: dict[str, tuple[str, str]]) -> None:
-    """Save a quote's definitions in place of the last quote's, so the folder holds what was just shown."""
+    """Save a quote's scorecards in place of the last quote's, so the folder holds what was just shown."""
     for card in made:
         save(card, folder)
     keep = {card["id"] for card in made}
@@ -560,7 +560,7 @@ def replace_all(made: list[dict], folder: Path, sessions: dict[str, tuple[str, s
 
 
 def saved_sessions(folder: Path) -> dict[str, tuple[str, str]]:
-    """The (agent, session id) each saved definition came from. Empty for a folder saved before 0.3."""
+    """The (agent, session id) each saved scorecard came from. Empty for a folder saved before 0.3."""
     try:
         raw = json.loads((folder / SESSIONS_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -575,7 +575,7 @@ def saved_sessions(folder: Path) -> dict[str, tuple[str, str]]:
 
 
 def load_all(folder: Path) -> list[dict]:
-    """The valid definitions in a folder, highest FrontierScore first."""
+    """The valid scorecards in a folder, highest FrontierScore first."""
     found = []
     for path in sorted(folder.glob("tc_*.json")) if folder.is_dir() else []:
         try:

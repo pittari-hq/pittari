@@ -181,7 +181,7 @@ test("writes no repo name, token or code to its log", async () => {
   assert.doesNotMatch(written, /widget|code-5|token/i);
 });
 
-test("task definitions sent here go to the web app on this machine and nowhere else", async () => {
+test("task scorecards sent here go to the web app on this machine and nowhere else", async () => {
   const handed: { token: string; body: string }[] = [];
   let webAppRunning = true;
   const local = createServer(

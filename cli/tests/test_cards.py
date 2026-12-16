@@ -278,7 +278,7 @@ def test_more_trouble_means_more_difficulty_and_a_higher_frontier_score(hard):
 
 
 def test_every_score_comes_from_the_rubric_answers(hard):
-    """The reviewer answers yes or no; the arithmetic is the rubric's, and the answers are kept on the definition."""
+    """The reviewer answers yes or no; the arithmetic is the rubric's, and the answers are kept on the scorecard."""
     f, _o = hard
     f = cards.Facts(**{**f.__dict__, "model": "claude-fable-5-2"})  # the newest model, so struggle counts in full
     rub = rubric.bundled()
@@ -743,7 +743,7 @@ def test_a_resumed_or_forked_session_is_not_defined_twice():
 
 
 def test_every_copy_of_a_session_gets_the_same_id():
-    """A resumed or forked session starts with a copy of the first, so a newer definition replaces the older one."""
+    """A resumed or forked session starts with a copy of the first, so a newer scorecard replaces the older one."""
 
     def facts(steps: list[dict], sid: str) -> cards.Facts:
         session, _t, full = parsed(steps, sid=sid)
@@ -832,7 +832,7 @@ def test_cards_are_made_on_this_machine_and_nothing_is_sent(sessions_file: Path,
     saved = sorted(p.name for p in folder.iterdir())
     assert len(saved) == 3 and all(p.endswith(".json") for p in saved) and cards.SESSIONS_FILE in saved
     assert "FrontierScore" in out and "Estimated value" in out and "Add offline sync" in out and str(folder) in out.replace("\n", "")
-    assert "Saved 2 task definitions as JSON in:" in out and " card" not in out.lower()
+    assert "Saved 2 task scorecards as JSON in:" in out and " card" not in out.lower()
     assert "pittari continue" in out  # nobody at the keyboard, so it says how instead of asking
     made = cards.load_all(folder)
     assert made[0]["scores"]["frontierScore"] > made[1]["scores"]["frontierScore"]
@@ -946,7 +946,7 @@ def test_the_whole_flow_can_be_tried_against_a_web_app_on_this_machine(sessions_
     out, err = " ".join(shown.out.split()), " ".join(shown.err.split())
     # A local preview never asks about, or reports, an upload.
     assert "LOCAL PREVIEW No upload to pittari.com." in err and "View 2 task cards in the pittari web app?" in asked[0]
-    assert "Opened 2 task definitions on this computer" in err
+    assert "Opened 2 task scorecards on this computer" in err
     assert "Upload" not in out + err + asked[0] and "Sign in to add them to your profile" in out
 
 

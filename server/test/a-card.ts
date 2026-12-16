@@ -1,4 +1,4 @@
-/** The card in docs/TASK_DEFINITION.md. */
+/** The card in docs/TASK_SCORECARD.md. */
 export const CARD = {
   schema: "pittari.task-definition/2",
   id: "tc_9f2c41d07ab35e18c6d2f0a4",

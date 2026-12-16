@@ -230,7 +230,7 @@ const DEMOS: Demo[] = [
 ];
 
 /**
- * Made-up task definitions for the demo: what the mock backend hands out behind a claim link nobody
+ * Made-up task scorecards for the demo: what the mock backend hands out behind a claim link nobody
  * uploaded, and the sample in "how it works". Newest first.
  */
 export const DEMO_CARDS: TaskCard[] = DEMOS.map((demo) => ({

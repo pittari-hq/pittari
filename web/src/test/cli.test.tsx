@@ -21,7 +21,8 @@ function renderAt(path: string) {
 const type = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
-const signedIn = () => screen.findByRole("heading", { name: "Uploads allowed" });
+const signedIn = () =>
+  screen.findByRole("heading", { name: "Uploads allowed" });
 
 /** The question asked once someone is signed in. Nothing is approved until they press Allow. */
 async function allow() {
@@ -30,7 +31,9 @@ async function allow() {
       name: "Allow uploads from your terminal?",
     }),
   ).toBeInTheDocument();
-  expect(screen.getByText("Code in your terminal: ZK3-VQ9")).toBeInTheDocument();
+  expect(
+    screen.getByText("Code in your terminal: ZK3-VQ9"),
+  ).toBeInTheDocument();
   expect(api.approveCliSignIn).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Allow" }));
 }
@@ -192,7 +195,9 @@ describe("signing in from the CLI", () => {
       await screen.findByRole("heading", { name: "This link doesn't work" }),
     ).toBeInTheDocument();
     expect(screen.getByText("pittari upload")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Uploads allowed" })).toBeNull();
+    expect(
+      screen.queryByRole("heading", { name: "Uploads allowed" }),
+    ).toBeNull();
   });
 
   it("offers another try when the server can't be reached", async () => {

@@ -120,7 +120,7 @@ function DataDeletion({ user }: { user: User }) {
         >
           <p className="text-sm text-mute">
             Pittari deletes the sessions and code you sent within 30 days. Your
-            task definitions stay, without their Verified mark.
+            task scorecards stay, without their Verified mark.
           </p>
         </Confirm>
       )}
@@ -142,7 +142,7 @@ function DangerZone() {
       </h2>
       <div className="flex flex-col gap-4 rounded-xl border border-bad/40 bg-bad/5 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-mute">
-          Your account, task definitions and requests will be deleted.
+          Your account, task scorecards and requests will be deleted.
         </p>
         <Button
           variant="danger"
@@ -168,8 +168,7 @@ function DangerZone() {
           }}
         >
           <p className="text-sm text-mute">
-            This permanently deletes your account, task definitions and
-            requests.
+            This permanently deletes your account, task scorecards and requests.
           </p>
           <TextField
             label={`Type "${DELETE_ACCOUNT}" to confirm`}

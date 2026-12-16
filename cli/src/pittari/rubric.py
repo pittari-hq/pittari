@@ -1,9 +1,9 @@
-"""The rubric: the yes/no questions every score on a task definition is worked out from.
+"""The rubric: the yes/no questions every score on a task scorecard is worked out from.
 
 A copy ships with the CLI (`rubric.json`). Before a quote, the CLI asks pittari.com for the latest
 one: a plain GET with no body, no query and no token, so nothing about this computer or its
 sessions is sent. When the server can't be reached, or sends a rubric this version doesn't
-understand, the bundled copy is used. Each task definition records the version it was scored with.
+understand, the bundled copy is used. Each task scorecard records the version it was scored with.
 
 Each question answers yes, no or "can't tell", and "can't tell" counts as no. A question does one of:
   group  - adds its weight to a score when the answer is yes (a negative weight takes it away)

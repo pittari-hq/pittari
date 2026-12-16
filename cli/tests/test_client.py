@@ -120,3 +120,19 @@ def test_state_file_is_private(tmp_path: Path):
     files = list((tmp_path / "state" / "uploads").glob("*.json"))
     assert len(files) == 1
     assert files[0].stat().st_mode & 0o777 == 0o600
+
+
+def test_https_checks_certificates_without_the_build_computers_files(monkeypatch):
+    import ssl
+
+    for platform in ("darwin", "win32", "linux"):
+        client.tls.cache_clear()
+        monkeypatch.setattr(client.sys, "platform", platform)
+        monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+        monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+        context = client.tls()
+        assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+        if platform == "linux":
+            # certifi's list, not wherever OpenSSL was told to look on the computer that built it.
+            assert type(context) is ssl.SSLContext and context.cert_store_stats()["x509_ca"] > 0
+    client.tls.cache_clear()

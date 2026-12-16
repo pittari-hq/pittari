@@ -1,11 +1,11 @@
 /**
- * Task definitions: short public summaries of work someone did with an AI coding agent. In code
+ * Task scorecards: short public summaries of work someone did with an AI coding agent. In code
  * one is still called a card.
  *
  * The CLI makes the cards and sends them here with no account. Whoever opens the claim link and
  * signs in gets them, and from then on anyone can read them and ask to buy the work behind one.
  * Every card is checked field by field, because anyone can call this. This file holds the rules;
- * `cardStorage.ts` does the talking to DynamoDB. The card and the calls are in docs/TASK_DEFINITION.md.
+ * `cardStorage.ts` does the talking to DynamoDB. The card and the calls are in docs/TASK_SCORECARD.md.
  */
 import { type AccountStorage, shownAs, signedInUser, type UserRecord } from "./accounts.ts";
 import {
@@ -204,7 +204,7 @@ const TOOL_RULE = "a short name in lowercase letters, numbers, dots, dashes and 
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 
 /**
- * A card with every field checked against docs/TASK_DEFINITION.md. It is built from nothing, so a field
+ * A card with every field checked against docs/TASK_SCORECARD.md. It is built from nothing, so a field
  * that isn't in the contract is never kept.
  */
 export function readCard(value: unknown, field: string): TaskCard {
@@ -289,22 +289,22 @@ export function createCardApi(options: CardOptions) {
   async function upload(req: ApiRequest): Promise<Reply> {
     // Checked before the body is read as JSON, so a huge one costs nothing more.
     if (Buffer.byteLength(req.body ?? "") > MAX_BODY_BYTES) {
-      throw new ApiError(413, `Send at most ${MAX_CARDS_PER_CALL} task definitions in one call.`);
+      throw new ApiError(413, `Send at most ${MAX_CARDS_PER_CALL} task scorecards in one call.`);
     }
     const sent = parseBody(req.body).cards;
     if (!Array.isArray(sent) || sent.length < 1 || sent.length > MAX_CARDS_PER_CALL) {
-      throw new ApiError(400, `cards must be a list of 1 to ${MAX_CARDS_PER_CALL} task definitions.`);
+      throw new ApiError(400, `cards must be a list of 1 to ${MAX_CARDS_PER_CALL} task scorecards.`);
     }
     const cards = sent.map((card, i) => readCard(card, `cards[${i}]`));
     const cardIds = cards.map((card) => card.id);
-    if (new Set(cardIds).size !== cardIds.length) throw new ApiError(400, "Each task definition needs a unique ID.");
+    if (new Set(cardIds).size !== cardIds.length) throw new ApiError(400, "Each task scorecard needs a unique ID.");
 
     const at = now();
     // In this order, so a network that is already blocked can't use up everyone's total.
     const allowed =
       (await accounts.allow(`cards network ${networkOf(req.ip)}`, UPLOAD_LIMIT, at)) &&
       (await accounts.allow("cards total", TOTAL_UPLOAD_LIMIT, at));
-    if (!allowed) throw new ApiError(429, "Too many task definitions sent. Wait a while, then try again.");
+    if (!allowed) throw new ApiError(429, "Too many task scorecards sent. Wait a while, then try again.");
 
     const claimToken = newId("ccl", 24);
     await storage.saveClaim({
@@ -349,7 +349,7 @@ export function createCardApi(options: CardOptions) {
   async function attach(req: ApiRequest, token: string): Promise<Reply> {
     const user = await currentUser(req);
     const claim = await live(token);
-    const taken = new ApiError(409, "These task definitions already belong to another account.");
+    const taken = new ApiError(409, "These task scorecards already belong to another account.");
     if (claim.ownerId && claim.ownerId !== user.id) throw expired(410);
     // The same account sending this again (a retry) changes nothing, so a card deleted since doesn't come back.
     if (claim.ownerId)
@@ -359,7 +359,7 @@ export function createCardApi(options: CardOptions) {
 
     const full = new ApiError(
       409,
-      `An account can hold ${MAX_CARDS_PER_ACCOUNT} task definitions. Delete some, then open this link again.`,
+      `An account can hold ${MAX_CARDS_PER_ACCOUNT} task scorecards. Delete some, then open this link again.`,
     );
     // A card that replaces one the account holds takes no room.
     const room = MAX_CARDS_PER_ACCOUNT - claim.cardIds.filter((id) => !user.cards?.has(id)).length;
@@ -375,7 +375,7 @@ export function createCardApi(options: CardOptions) {
   async function mine(req: ApiRequest, id: string): Promise<StoredCard> {
     const user = await currentUser(req);
     const card = await storage.getCard(id);
-    if (!card || card.ownerId !== user.id) throw new ApiError(404, "Task definition not found.");
+    if (!card || card.ownerId !== user.id) throw new ApiError(404, "Task scorecard not found.");
     return card;
   }
 
@@ -388,7 +388,7 @@ export function createCardApi(options: CardOptions) {
     }
     // A finished sale stays on record. Every other request goes with the task.
     for (const r of requests) if (!r.paidAt) await options.requests!.drop(r, now());
-    if (!(await storage.deleteCard(id, ownerId, now()))) throw new ApiError(404, "Task definition not found.");
+    if (!(await storage.deleteCard(id, ownerId, now()))) throw new ApiError(404, "Task scorecard not found.");
     log({ event: "card.deleted", cardId: id, userId: ownerId });
     return ok({});
   }
@@ -397,7 +397,7 @@ export function createCardApi(options: CardOptions) {
   async function shown(id: string): Promise<{ stored: StoredCard; owner: UserRecord }> {
     const stored = await storage.getCard(id);
     const owner = stored && (await accounts.getUser(stored.ownerId));
-    if (!stored || !owner?.profileId) throw new ApiError(404, "Task definition not found.");
+    if (!stored || !owner?.profileId) throw new ApiError(404, "Task scorecard not found.");
     return { stored, owner };
   }
 

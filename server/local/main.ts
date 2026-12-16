@@ -2,7 +2,7 @@
  * `make dev-full`: the whole server on this laptop, for trying a buyer's request from the form to
  * the payout with nothing in AWS.
  *
- * It is the same `createApp` that AWS runs. What differs is around it: accounts, task definitions
+ * It is the same `createApp` that AWS runs. What differs is around it: accounts, task scorecards
  * and requests are kept in memory and are gone when it stops, uploads are files under `.local/`,
  * email is written to `.local/outbox/` instead of sent, payment is a stand-in page unless a Stripe
  * test key is set, and the verifier is a Python process on this machine.

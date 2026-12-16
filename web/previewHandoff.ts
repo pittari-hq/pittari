@@ -1,6 +1,6 @@
 import type { Plugin } from "vite";
 
-/** Where `pittari upload --local-preview` leaves its task definitions. The mock backend reads them back. */
+/** Where `pittari upload --local-preview` leaves its task scorecards. The mock backend reads them back. */
 export const PREVIEW_PATH = "/__pittari/preview";
 
 const TOKEN = /^ccl_[A-Za-z0-9_-]{6,64}$/;

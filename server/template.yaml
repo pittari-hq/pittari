@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
-  The Pittari server: accounts, task definitions, buyers' requests, and uploads from the CLI, which
+  The Pittari server: accounts, task scorecards, buyers' requests, and uploads from the CLI, which
   go straight to a private S3 bucket. This is everything that runs: one API, the function behind it,
   the verifier that checks uploads, one bucket and one table.
 
@@ -117,7 +117,7 @@ Resources:
             TagFilters:
               - Key: state
                 Value: unfinished
-          # A newer upload holds every task definition this one did, or its owner had it deleted.
+          # A newer upload holds every task scorecard this one did, or its owner had it deleted.
           - Id: delete-replaced-uploads
             Status: Enabled
             ExpirationInDays: 1
@@ -141,7 +141,7 @@ Resources:
               Bool:
                 aws:SecureTransport: "false"
 
-  # Uploads (size, checksum, status, counts, project names), accounts, task definitions and buyers'
+  # Uploads (size, checksum, status, counts, project names), accounts, task scorecards and buyers'
   # requests (name, email, what they need and offer). No session text, and passwords and sign-in
   # tokens only as hashes.
   Records:
@@ -172,7 +172,7 @@ Resources:
         ThrottlingBurstLimit: 100
       CorsConfiguration:
         AllowOrigins: [!Ref WebUrl]
-        # DELETE is for a signed-in person deleting one of their task definitions, or their account.
+        # DELETE is for a signed-in person deleting one of their task scorecards, or their account.
         AllowMethods: [GET, POST, DELETE]
         AllowHeaders: [authorization, content-type]
         MaxAge: 3600
@@ -180,7 +180,7 @@ Resources:
   Function:
     Type: AWS::Serverless::Function
     Properties:
-      Description: Handles accounts and task definitions, and starts and finishes uploads. Never handles a bundle's contents.
+      Description: Handles accounts and task scorecards, and starts and finishes uploads. Never handles a bundle's contents.
       CodeUri: dist
       Handler: lambda.handler
       Runtime: nodejs24.x
@@ -376,7 +376,7 @@ Resources:
     Condition: HasVerifier
     Properties:
       FunctionName: !Sub "${AWS::StackName}-verifier"
-      Description: Checks one upload against its task definitions and a buyer's criteria.
+      Description: Checks one upload against its task scorecards and a buyer's criteria.
       PackageType: Image
       ImageUri: !Ref VerifierImage
       Architectures: [arm64]

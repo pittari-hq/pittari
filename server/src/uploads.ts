@@ -49,7 +49,7 @@ export interface UploadRecord {
   summary: UploadSummary;
   /** The account that opened the claim link. Missing until then. */
   ownerId?: string;
-  /** A newer upload from the same account holds all of its task definitions. Its files are then deleted. */
+  /** A newer upload from the same account holds all of its task scorecards. Its files are then deleted. */
   replacedBy?: string;
   replacedAt?: string;
   /** The buyer's request this upload answers. Its task's owner then gets the upload with no claim link. */
@@ -64,7 +64,7 @@ export interface Verification {
   status: "running" | "done" | "failed";
   startedAt: string;
   finishedAt?: string;
-  /** Each task definition that was checked: whether it now carries the Verified mark, and if not, why. */
+  /** Each task scorecard that was checked: whether it now carries the Verified mark, and if not, why. */
   tasks?: { id: string; verified: boolean; problem?: string }[];
   /** The request's criteria, in order. Null where the check couldn't tell. */
   criteria?: (boolean | null)[];
@@ -132,13 +132,13 @@ export interface UploadSummary {
     /** Working files uploaded with a project that has no repo. */
     fileCount: number;
   }>;
-  /** The task definitions the upload holds the sessions and code of. Missing from uploads made before tasks were. */
+  /** The task scorecards the upload holds the sessions and code of. Missing from uploads made before tasks were. */
   tasks?: UploadTask[];
 }
 
 export interface UploadTask {
   id: string;
-  /** The session the task definition came from, as the CLI named it. Missing from older uploads. */
+  /** The session the task scorecard came from, as the CLI named it. Missing from older uploads. */
   fingerprint?: string;
   commitCount: number;
   /** Null when the CLI couldn't look them up. */
@@ -147,7 +147,7 @@ export interface UploadTask {
   history: boolean;
 }
 
-/** An upload holds the task definitions picked from one quote, so this is far more than one has. */
+/** An upload holds the task scorecards picked from one quote, so this is far more than one has. */
 export const MAX_UPLOAD_TASKS = 100;
 const TASK_ID = /^tc_[0-9a-f]{24}$/;
 
@@ -175,7 +175,7 @@ function summarizeTasks(manifest: Record<string, unknown>): UploadTask[] {
   if (tasks.length > MAX_UPLOAD_TASKS) {
     throw new ApiError(
       413,
-      `One upload can hold up to ${MAX_UPLOAD_TASKS} task definitions. Upload the rest separately.`,
+      `One upload can hold up to ${MAX_UPLOAD_TASKS} task scorecards. Upload the rest separately.`,
     );
   }
   return tasks;
@@ -233,7 +233,7 @@ export function createUploadApi(options: UploadOptions) {
       const gb = (n: number) => `${(n / (1024 * MB)).toFixed(1)} GB`;
       throw new ApiError(
         413,
-        `This upload is ${gb(sizeBytes)} and the most one can be is ${gb(maxUploadBytes)}. Upload fewer task definitions at a time.`,
+        `This upload is ${gb(sizeBytes)} and the most one can be is ${gb(maxUploadBytes)}. Upload fewer task scorecards at a time.`,
       );
     }
     if (typeof cliVersion !== "string" || !/^[\w.+-]{1,32}$/.test(cliVersion)) {
@@ -247,7 +247,7 @@ export function createUploadApi(options: UploadOptions) {
       Buffer.byteLength(JSON.stringify(manifest)) > MAX_MANIFEST_BYTES ||
       Buffer.byteLength(JSON.stringify(summary)) > MAX_SUMMARY_BYTES
     ) {
-      throw new ApiError(413, "The manifest is too large. Upload fewer task definitions at a time.");
+      throw new ApiError(413, "The manifest is too large. Upload fewer task scorecards at a time.");
     }
 
     if (requestId !== undefined) {
