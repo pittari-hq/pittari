@@ -1,5 +1,7 @@
 # Pittari
 
+**[pittari.com](https://pittari.com)**
+
 Pittari analyzes the work you've done with AI coding agents and gives you a quote for what it could be worth as RL tasks. For each task, the quote holds a task scorecard: what you asked for, which agent and model tried it, how hard it was for the model, and an estimated value range.
 
 The CLI runs on your computer and saves the result as JSON. You can add your task scorecards to a profile on pittari.com, where buyers can request them. Your code and your sessions stay on your computer unless you run `pittari upload`.
