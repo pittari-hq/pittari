@@ -37,3 +37,9 @@ export function onboardingPath(user: User): string | null {
   if (!user.policiesAccepted) return AGREEMENTS_PATH;
   return null;
 }
+
+/**
+ * Set only when building the landing site (pittari.com), which shows the landing page and nothing else:
+ * the web app's address, such as https://app.pittari.com. Empty in the web app itself.
+ */
+export const APP_URL: string = import.meta.env.VITE_APP_URL ?? "";

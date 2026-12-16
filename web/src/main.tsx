@@ -1,6 +1,9 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { BrowserRouter } from "react-router-dom";
 import App from "./App";
+import { LandingPage } from "./pages/LandingPage";
+import { APP_URL } from "./lib/routes";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "@fontsource-variable/bricolage-grotesque";
@@ -8,7 +11,14 @@ import "./index.css";
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    {/* The landing site is this one page; everything else is on the web app's address. */}
+    {APP_URL ? (
+      <BrowserRouter>
+        <LandingPage />
+      </BrowserRouter>
+    ) : (
+      <App />
+    )}
   </StrictMode>,
 );
 

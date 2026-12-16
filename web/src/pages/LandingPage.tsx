@@ -1,9 +1,15 @@
-import { lazy, Suspense, useState, type CSSProperties } from "react";
+import {
+  lazy,
+  Suspense,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { Link } from "react-router-dom";
 import { Check, Copy } from "lucide-react";
 import { cx, Logo } from "../components/ui";
 import { AGENT_PROMPT, INSTALL_COMMAND } from "../lib/cli";
-import { FAQ_PATH, PRIVACY_PATH, START_PATH } from "../lib/routes";
+import { APP_URL, FAQ_PATH, PRIVACY_PATH, START_PATH } from "../lib/routes";
 
 const Backdrop = lazy(() => import("../landing/Backdrop"));
 
@@ -191,9 +197,12 @@ export function LandingPage() {
               aria-hidden
               className="absolute -inset-x-8 -inset-y-4 rounded-full bg-ink blur-xl"
             />
-            <Link to={PRIVACY_PATH} className={cx("relative z-[1]", LINK, TAP)}>
+            <AppLink
+              to={PRIVACY_PATH}
+              className={cx("relative z-[1]", LINK, TAP)}
+            >
               Privacy policy
-            </Link>
+            </AppLink>
           </p>
         </div>
       </footer>
@@ -258,11 +267,32 @@ function Start() {
         >
           {copied === AGENT_PROMPT ? "Copied" : "Copy agent prompt"}
         </button>
-        <Link to={START_PATH} className={cx(LINK, TAP)}>
+        <AppLink to={START_PATH} className={cx(LINK, TAP)}>
           Sign in
-        </Link>
+        </AppLink>
       </div>
     </div>
+  );
+}
+
+/** A page of the web app. On the landing site, which is only this page, it opens the web app's own address. */
+function AppLink({
+  to,
+  className,
+  children,
+}: {
+  to: string;
+  className: string;
+  children: ReactNode;
+}) {
+  return APP_URL ? (
+    <a href={APP_URL + to} className={className}>
+      {children}
+    </a>
+  ) : (
+    <Link to={to} className={className}>
+      {children}
+    </Link>
   );
 }
 
@@ -296,9 +326,9 @@ function LinkRow({
     </>
   );
   return href.startsWith("/") ? (
-    <Link to={href} className={className}>
+    <AppLink to={href} className={className}>
       {content}
-    </Link>
+    </AppLink>
   ) : (
     <a href={href} target="_blank" rel="noreferrer" className={className}>
       {content}

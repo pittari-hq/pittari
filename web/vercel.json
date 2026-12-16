@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "VITE_APP_URL=https://app.pittari.com npm run build",
+  "outputDirectory": "dist",
+  "redirects": [
+    {
+      "source": "/:path((?!assets/|favicon\\.svg$|apple-touch-icon\\.png$).+)",
+      "destination": "https://app.pittari.com/:path",
+      "permanent": false
+    }
+  ]
+}
