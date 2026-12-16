@@ -1,5 +1,6 @@
 /** The account side of the DynamoDB table, in memory, for the tests of every API that needs someone signed in. */
 import type { AccountStorage, Session, UserRecord } from "../src/accounts.ts";
+import type { CliSignIn } from "../src/cliSignIn.ts";
 import type { GoogleTrip } from "../src/google.ts";
 import type { UploadRecord } from "../src/uploads.ts";
 
@@ -11,6 +12,12 @@ export function memory() {
   const tries = new Map<string, number>();
   const confirmations = new Map<string, { userId: string; expiresAt: Date }>();
   const queues = new Map<string, Set<string>>();
+  const cliSignIns = new Map<string, CliSignIn & { expiresAt: Date }>();
+  const cliTokens = new Map<string, Session>();
+  const cliSignIn = (key: string, now: Date) => {
+    const found = cliSignIns.get(key);
+    return found && found.expiresAt > now ? found : null;
+  };
   const find = (match: (u: UserRecord) => boolean) => [...users.values()].find(match) ?? null;
   const change = (id: string, over: Partial<UserRecord>) => {
     const next = { ...users.get(id)!, ...over };
@@ -85,6 +92,29 @@ export function memory() {
     queueAdd: async (queue, id) => void queues.set(queue, new Set([...(queues.get(queue) ?? []), id])),
     queueRemove: async (queue, id) => void queues.get(queue)?.delete(id),
     queueList: async (queue) => [...(queues.get(queue) ?? [])].sort(),
+    saveCliSignIn: async (key, secretHash, expiresAt) => void cliSignIns.set(key, { secretHash, expiresAt }),
+    async getCliSignIn(key, now) {
+      const found = cliSignIn(key, now);
+      return found && { secretHash: found.secretHash, userId: found.userId, used: found.used };
+    },
+    async approveCliSignIn(key, userId, now) {
+      const found = cliSignIn(key, now);
+      if (!found || (found.userId && found.userId !== userId)) return false;
+      found.userId = userId;
+      return true;
+    },
+    async takeCliSignIn(key, now) {
+      const found = cliSignIn(key, now);
+      if (!found?.userId || found.used) return null;
+      found.used = true;
+      return found.userId;
+    },
+    saveCliToken: async (key, session) => void cliTokens.set(key, session),
+    getCliToken: async (key) => cliTokens.get(key) ?? null,
+    async endCliToken(key, now) {
+      const session = cliTokens.get(key);
+      if (session) cliTokens.set(key, { ...session, expiresAt: now });
+    },
   };
-  return { storage, users, sessions, uploads, queues };
+  return { storage, users, sessions, uploads, queues, cliSignIns, cliTokens };
 }

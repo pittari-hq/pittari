@@ -171,21 +171,26 @@ def _load_state(path: Path) -> UploadState | None:
         return None
 
 
-def find_resumable(cfg: Config) -> UploadState | None:
-    """An unfinished upload to this API whose bundle is still on disk, newest first."""
+def unfinished(cfg: Config) -> list[UploadState]:
+    """The unfinished uploads to this API whose bundles are still on disk, oldest first."""
     d = _uploads_dir()
     if not d.is_dir():
-        return None
-    states = [s for p in d.glob("*.json") if (s := _load_state(p))]
-    for state in sorted(states, key=lambda s: s.created_at, reverse=True):
+        return []
+    found = []
+    for state in sorted((s for p in d.glob("*.json") if (s := _load_state(p))), key=lambda s: s.created_at):
         bundle = Path(state.bundle_path)
         try:
             same_size = bundle.is_file() and bundle.stat().st_size == state.size_bytes
         except OSError:
             same_size = False
         if state.api_url == cfg.effective_api_url and same_size:
-            return state
-    return None
+            found.append(state)
+    return found
+
+
+def find_resumable(cfg: Config) -> UploadState | None:
+    """The newest unfinished upload to this API whose bundle is still on disk."""
+    return next(iter(reversed(unfinished(cfg))), None)
 
 
 def artifact_for(state: UploadState) -> BundleArtifact | None:
@@ -208,10 +213,164 @@ def load_last_upload() -> dict | None:
         return None
 
 
+# --- signing in ---------------------------------------------------------------
+#
+# `pittari upload` shows a link, the person signs in on the web, and the server hands this
+# computer a token that can do one thing: start uploads that belong to that account.
+
+SIGN_IN_TIMEOUT_S = 600
+SIGN_IN_POLL_S = 2
+
+
+def _credentials_path() -> Path:
+    return config.state_dir() / "credentials.json"
+
+
+def _credentials() -> dict:
+    try:
+        held = json.loads(_credentials_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return held if isinstance(held, dict) else {}
+
+
+def saved_sign_in(cfg: Config) -> dict | None:
+    """The sign-in kept for this API: `{"token", "name"}`, or None."""
+    held = _credentials().get(cfg.effective_api_url)
+    return held if isinstance(held, dict) and isinstance(held.get("token"), str) else None
+
+
+def save_sign_in(cfg: Config, token: str, name: str) -> None:
+    _write_private(_credentials_path(), {**_credentials(), cfg.effective_api_url: {"token": token, "name": name}})
+
+
+def forget_sign_in(cfg: Config) -> None:
+    held = _credentials()
+    if held.pop(cfg.effective_api_url, None) is not None:
+        _write_private(_credentials_path(), held)
+
+
+def start_sign_in(cfg: Config) -> dict:
+    """Ask for a sign-in link. Returns `{"code", "secret", "url"}`; the secret never leaves this computer again except to ask for the token."""
+    api = cfg.effective_api_url
+    require_safe_url(api, "the API URL")
+    found = _json_request(f"{api}/v1/cli/sign-ins", "POST", {})
+    if not all(isinstance(found.get(k), str) and found[k] for k in ("code", "secret", "url")):
+        raise NetworkError("Pittari gave no sign-in link. Try again.")
+    require_safe_url(found["url"], "the sign-in link")
+    return found
+
+
+def short_code(code: str) -> str:
+    """The code shown beside the sign-in link, which the web page shows too before it asks to allow the terminal."""
+    letters = re.sub(r"[^a-z0-9]", "", code.removeprefix("cli_"), flags=re.I).upper()
+    return f"{letters[:3]}-{letters[3:6]}"
+
+
+def finish_sign_in(cfg: Config, code: str, secret: str) -> dict | None:
+    """`{"token", "name"}` once the person has signed in on the web, None while they haven't."""
+    api = cfg.effective_api_url
+    found = _json_request(f"{api}/v1/cli/sign-ins/{urllib.parse.quote(code, safe='')}/token", "POST", {"secret": secret})
+    if found.get("status") != "approved" or not isinstance(found.get("token"), str):
+        return None
+    return {"token": found["token"], "name": str(found.get("name") or "")}
+
+
+def wait_for_sign_in(
+    cfg: Config,
+    started: dict,
+    *,
+    timeout: float | None = None,
+    interval: float | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict | None:
+    """Wait for the person to sign in on the web, then keep and return the sign-in. None when they haven't in `timeout` seconds."""
+    timeout = SIGN_IN_TIMEOUT_S if timeout is None else timeout
+    interval = SIGN_IN_POLL_S if interval is None else interval
+    until = clock() + timeout
+    while True:
+        try:
+            found = finish_sign_in(cfg, started["code"], started["secret"])
+        except NetworkError:
+            found = None  # a dropped connection is worth another try; a refusal from the server isn't
+        if found:
+            save_sign_in(cfg, found["token"], found["name"])
+            return found
+        if clock() + interval > until:
+            return None
+        sleep(interval)
+
+
+def signed_in_as(cfg: Config) -> dict | None:
+    """The saved sign-in if the server still takes it. A sign-in it refuses is forgotten."""
+    held = saved_sign_in(cfg)
+    if not held:
+        return None
+    api = cfg.effective_api_url
+    require_safe_url(api, "the API URL")
+    try:
+        found = _json_request(f"{api}/v1/cli/me", "GET", token=held["token"])
+    except ApiError as e:
+        if e.status in (401, 403):
+            forget_sign_in(cfg)
+            return None
+        raise
+    name = str(found.get("name") or held.get("name") or "")
+    return {"token": held["token"], "name": name}
+
+
+def sign_out(cfg: Config) -> bool:
+    """Forget the sign-in here and end it at Pittari. False when there was none."""
+    held = saved_sign_in(cfg)
+    if not held:
+        return False
+    forget_sign_in(cfg)
+    try:
+        _json_request(f"{cfg.effective_api_url}/v1/cli/sign-out", "POST", {}, token=held["token"])
+    except (ApiError, NetworkError):
+        pass  # it is gone from this computer either way, and it expires on its own
+    return True
+
+
+# --- what has been uploaded ---------------------------------------------------
+
+
+def _uploaded_path() -> Path:
+    return config.state_dir() / "uploaded.json"
+
+
+def uploaded(cfg: Config) -> dict[str, str]:
+    """The task definitions already uploaded to this API: id -> the fingerprint of the session that went."""
+    try:
+        held = json.loads(_uploaded_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    mine = held.get(cfg.effective_api_url) if isinstance(held, dict) else None
+    return {k: v for k, v in mine.items() if isinstance(v, str)} if isinstance(mine, dict) else {}
+
+
+def note_uploaded(cfg: Config, manifest: dict) -> None:
+    """Remember the task definitions in a finished upload, so the next run doesn't send them again."""
+    try:
+        held = json.loads(_uploaded_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        held = {}
+    held = held if isinstance(held, dict) else {}
+    mine = held.get(cfg.effective_api_url)
+    mine = mine if isinstance(mine, dict) else {}
+    for task in manifest.get("tasks") or []:
+        if isinstance(task.get("id"), str) and isinstance(task.get("fingerprint"), str):
+            mine[task["id"]] = task["fingerprint"]
+    _write_private(_uploaded_path(), {**held, cfg.effective_api_url: mine})
+
+
 # --- upload -------------------------------------------------------------------
 
 
-def _start(cfg: Config, artifact: BundleArtifact, sleep: Callable[[float], None], request_id: str | None = None) -> UploadState:
+def _start(
+    cfg: Config, artifact: BundleArtifact, sleep: Callable[[float], None], request_id: str | None = None, sign_in: str | None = None
+) -> UploadState:
     api = cfg.effective_api_url
     init = _retry(
         lambda: _json_request(
@@ -225,6 +384,8 @@ def _start(cfg: Config, artifact: BundleArtifact, sleep: Callable[[float], None]
                 # An upload for a buyer's request goes to the task's owner: there is no claim link to open.
                 **({"requestId": request_id} if request_id else {}),
             },
+            # Signed in, the upload belongs to that account as soon as it arrives.
+            token=sign_in,
         ),
         sleep=sleep,
     )
@@ -271,10 +432,12 @@ def upload_trace_bundle(
     on_progress: Callable[[int, int], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     request_id: str | None = None,
+    sign_in: str | None = None,
 ) -> dict:
     """Upload `artifact`, resuming a saved upload of the same bundle when there is one.
 
-    `request_id` names the buyer's request the upload is for. Returns ``{"uploadId", "listingId",
+    `request_id` names the buyer's request the upload is for, and `sign_in` is the token of the
+    account it belongs to. Returns ``{"uploadId", "listingId",
     "claimToken", "claimUrl", "uploadToken"}``. The upload token reads the upload's status, and
     Pittari's check of it, afterwards: it is never saved with the link, so don't print it.
     """
@@ -286,7 +449,7 @@ def upload_trace_bundle(
         clear_state(state)
         state = None
     if state is None:
-        state = _start(cfg, artifact, sleep, request_id)
+        state = _start(cfg, artifact, sleep, request_id, sign_in)
 
     base = f"{api}/v1/uploads/{urllib.parse.quote(state.upload_id, safe='')}"
     if on_progress:
@@ -347,8 +510,8 @@ def upload_trace_bundle(
         "claimUrl": state.claim_url,
     }
     clear_state(state)
-    if not artifact.manifest.get("request"):
-        save_last_upload(result)  # a request's upload has no link to open again
+    if not sign_in and not artifact.manifest.get("request"):
+        save_last_upload(result)  # an upload that already has its owner has no link to open again
     return {**result, "uploadToken": state.upload_token}
 
 

@@ -4,11 +4,12 @@ This server handles accounts for the web app, task definitions and uploads from 
 
 ## What happens to an upload
 
-1. The CLI sends the bundle's size, checksum and manifest to the server. The manifest includes counts, repo names, folder names and repo remote URLs.
-2. The server returns temporary, presigned S3 URLs. The CLI uses them to send the bundle, which holds your session text, straight to the private bucket.
-3. Once every part has arrived, the server marks the upload complete and the CLI prints your link.
-4. The first account to continue from that link owns the upload, and no other account can claim it. After that, the link shows only counts. An upload sent for a buyer's request (`pittari upload --request`) skips the link: it belongs to the task's owner as soon as it arrives.
-5. Pittari then checks it. A separate function, the verifier, reads the bundle, scores each task with the CLI's own code and judges a buyer's criteria. To do that it sends Anthropic an outline of each session and the code's changes. If a session matches its task definition, the definition gets the verifier's numbers and the Verified mark.
+1. `pittari upload` signs in first. It shows a link and a short code. You open the link, sign in to the web app and press Allow on the page that shows the same code.
+2. The CLI sends the bundle's size, checksum and manifest to the server. The manifest includes counts, repo names, folder names and repo remote URLs.
+3. The server returns temporary, presigned S3 URLs. The CLI uses them to send the bundle, which holds your session text, straight to the private bucket.
+4. Once every part has arrived, the server marks the upload complete, and it belongs to the account the CLI is signed in to. An upload sent for a buyer's request (`pittari upload --request`) belongs to the task's owner.
+5. A CLI from before sign-in prints a link instead. The first account to continue from that link owns the upload, and no other account can claim it. After that, the link shows only counts.
+6. Pittari then checks it. A separate function, the verifier, reads the bundle, scores each task with the CLI's own code and judges a buyer's criteria. To do that it sends Anthropic an outline of each session and the code's changes. If a session matches its task definition, the definition gets the verifier's numbers and the Verified mark.
 
 An upload is never shown to a buyer. A buyer receives one only after you accept their offer and they pay, and then from Pittari's team, who review it and remove the secrets and personal details they find.
 
@@ -38,6 +39,7 @@ Public pages show your username and a profile ID, never your account ID or email
 - **Password:** the server stores a salted scrypt hash of it, and emails you a link to confirm your address. Until you open it, you can use the site, and you aren't emailed about requests.
 - **Google:** the server asks Google for your email address and account ID. If that email already has a password account and Google hosts the mailbox, the account switches to Google: the password stops working and every session ends.
 - **Staying signed in:** your browser holds a random token for up to 30 days, and the server stores only its hash. Signing out ends it on the server too.
+- **The CLI:** `pittari upload` shows a link that works for 10 minutes. Signing in on that page and pressing Allow signs the CLI in. Opening the link allows nothing by itself. The CLI then holds its own random token for up to 90 days, and the server stores only its hash. That token only says which account an upload is from. It can't read or change the account.
 - **Limits:** 30 sign-in or sign-up tries every 15 minutes per IP address (per /64 for IPv6), and 50 every hour per email address.
 
 ## What the server can do with it
@@ -62,10 +64,13 @@ Downloading a bundle to send to a buyer takes separate read access in Pittari's 
 | A hash of the link sent to confirm an email address | DynamoDB | 24 hours |
 | The IDs of paid sales not yet delivered or paid out, and of accounts that asked for their data to be deleted | DynamoDB | Until done |
 | A hash of your sign-in token | DynamoDB | 30 days, or until you sign out |
+| A hash of the CLI's sign-in token | DynamoDB | 90 days, or until you sign out of the CLI |
+| An unfinished CLI sign-in: hashes of its code and secret, and the account that approved it | DynamoDB | 10 minutes |
 | One-time codes for a Google sign-in in progress | DynamoDB | 10 minutes |
 | Hashes of your IP address and email address, each with a count of sign-in tries | DynamoDB | Up to 1 hour |
+| A hash of your IP address, with a count of the CLI sign-ins it started that hour | DynamoDB | Up to 1 hour |
 | An unfinished upload | S3 and DynamoDB | 8 days |
-| An upload whose task definitions all came again in a newer upload | S3 and DynamoDB | 1 day after the newer one is claimed |
+| An upload whose task definitions all came again in a newer upload | S3 and DynamoDB | 1 day after the newer one belongs to your account |
 | A SHA-256 hash of your IP address and the date, with that day's upload total | DynamoDB | 2 days |
 | A hash of your IP address, with a count of the definition calls or requests it sent that hour | DynamoDB | Up to 1 hour |
 | Upload, account, definition and request IDs, sizes, counts, offer amounts, CLI versions, whether you signed up with Google, and error types. Never a name, an email address or anything a buyer wrote | CloudWatch logs | 30 days |

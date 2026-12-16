@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -11,12 +12,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class FakeApi:
     def __init__(self, part_size: int = 1024, fail_cards: int = 0) -> None:
         self.part_size = part_size
-        self.parts: dict[int, bytes] = {}
+        # One entry per upload started, in order. `parts`, `completed` and `manifest` are the newest one's.
+        self.uploads: list[dict] = []
         self.put_calls: dict[int, int] = {}
         self.init_calls = 0
         self.url_requests = 0
-        self.completed: bytes | None = None
-        self.manifest: dict | None = None
+        # Signing in from the CLI. The person "signs in on the web" when the CLI has asked `approve_on`
+        # times; None is someone who never does.
+        self.approve_on: int | None = 1
+        self.account = "sam-rivera"
+        self.tokens: set[str] = set()  # the CLI tokens that work
+        self.sign_ins = 0
+        self.token_polls = 0
+        self.signed_out: list[str] = []
+        self.upload_auth: list[str | None] = []  # the Authorization header each upload was started with
         self.fail_part: dict[int, int] = {}  # part number -> how many times to answer 500
         self.expire_once: set[int] = set()  # part numbers whose first URL is rejected with 403
         self.outage_after: int | None = None  # refuse every part once this many are stored
@@ -63,7 +72,30 @@ class FakeApi:
             def do_POST(self) -> None:
                 raw = self._body()
                 body = json.loads(raw or b"{}")
-                if self.path == "/v1/cards":
+                upload = re.fullmatch(r"/v1/uploads/upl_(\d+)/(parts|complete)", self.path)
+                held_upload = api.uploads[int(upload[1]) - 1] if upload and 1 <= int(upload[1]) <= len(api.uploads) else None
+                if self.path == "/v1/cli/sign-ins":
+                    api.sign_ins += 1
+                    api.token_polls = 0
+                    code = f"cli_Zk3vQ9made-up_{api.sign_ins}"
+                    self._json(201, {"code": code, "secret": "cls_made_up", "url": f"{api.web_url}/cli/{code}", "expiresInSeconds": 600})
+                elif re.fullmatch(r"/v1/cli/sign-ins/cli_[\w-]+/token", self.path):
+                    if body.get("secret") != "cls_made_up":
+                        self._json(404, {"error": "This link doesn't work."})
+                        return
+                    api.token_polls += 1
+                    if api.approve_on is None or api.token_polls < api.approve_on:
+                        self._json(200, {"status": "waiting"})
+                        return
+                    token = f"clt_made_up_{api.sign_ins}"
+                    api.tokens.add(token)
+                    self._json(200, {"status": "approved", "token": token, "name": api.account})
+                elif self.path == "/v1/cli/sign-out":
+                    token = (self.headers.get("authorization") or "").removeprefix("Bearer ")
+                    api.signed_out.append(token)
+                    api.tokens.discard(token)
+                    self._json(200, {})
+                elif self.path == "/v1/cards":
                     api.requests.append(("POST", self.path, raw))
                     if api.fail_cards:
                         self._json(api.fail_cards, {"error": "That card can't be accepted"})
@@ -71,6 +103,11 @@ class FakeApi:
                     ids = [c["id"] for c in body["cards"]]
                     self._json(201, {"claimToken": "ccl_test", "claimUrl": f"{api.web_url}/claim/ccl_test", "cardIds": ids})
                 elif self.path == "/v1/uploads":
+                    auth = self.headers.get("authorization")
+                    if auth is not None and auth.removeprefix("Bearer ") not in api.tokens:
+                        self._json(401, {"error": "Sign in again."})
+                        return
+                    api.upload_auth.append(auth)
                     wanted = body.get("requestId")
                     if wanted is not None:
                         held = api.buyer_requests.get(wanted)
@@ -82,34 +119,34 @@ class FakeApi:
                             return
                     api.request_id = wanted
                     api.init_calls += 1
-                    api.manifest = body.get("manifest")
-                    api.parts.clear()
+                    api.uploads.append({"manifest": body.get("manifest"), "parts": {}, "completed": None})
                     api.gone = False
+                    n = len(api.uploads)
                     self._json(
                         200,
                         {
-                            "uploadId": "upl_1",
+                            "uploadId": f"upl_{n}",
                             "uploadToken": "tok_upload",
                             "partSizeBytes": api.part_size,
-                            "listingId": "lst_1",
-                            "claimToken": "clm_1",
-                            "claimUrl": "https://app.example.test/claim/clm_1",
+                            "listingId": f"lst_{n}",
+                            "claimToken": f"clm_{n}",
+                            "claimUrl": f"https://app.example.test/claim/clm_{n}",
                         },
                     )
-                elif self.path == "/v1/uploads/upl_1/parts":
+                elif held_upload is not None and upload[2] == "parts":
                     if not self._authed():
                         return
                     api.url_requests += 1
-                    base = f"http://127.0.0.1:{api.port}/storage"
+                    base = f"http://127.0.0.1:{api.port}/storage/{upload[1]}"
                     self._json(200, {"urls": {str(n): f"{base}/{n}?sig={api.url_requests}" for n in body["partNumbers"]}})
-                elif self.path == "/v1/uploads/upl_1/complete":
+                elif held_upload is not None and upload[2] == "complete":
                     if not self._authed():
                         return
-                    data = b"".join(api.parts[p["partNumber"]] for p in body["parts"])
+                    data = b"".join(held_upload["parts"][p["partNumber"]] for p in body["parts"])
                     if hashlib.sha256(data).hexdigest() != body["bundleSha256"]:
                         self._json(400, {"error": "Checksum mismatch"})
                         return
-                    api.completed = data
+                    held_upload["completed"] = data
                     self._json(200, {"status": "complete"})
                 else:
                     self._json(404, {"error": "Not found"})
@@ -130,7 +167,15 @@ class FakeApi:
                     else:
                         self._json(404, {"error": "Request not found."})
                     return
-                if self.path != "/v1/uploads/upl_1":
+                if self.path == "/v1/cli/me":
+                    token = (self.headers.get("authorization") or "").removeprefix("Bearer ")
+                    if token in api.tokens:
+                        self._json(200, {"name": api.account})
+                    else:
+                        self._json(401, {"error": "Sign in again."})
+                    return
+                upload = re.fullmatch(r"/v1/uploads/upl_(\d+)", self.path)
+                if not upload or not 1 <= int(upload[1]) <= len(api.uploads):
                     self._json(404, {"error": "Not found"})
                     return
                 if not self._authed():
@@ -138,23 +183,25 @@ class FakeApi:
                 if api.gone:
                     self._json(410, {"error": "Upload expired"})
                     return
-                done = [{"partNumber": n, "etag": f'"etag-{n}"'} for n in sorted(api.parts)]
-                status = {"status": "complete" if api.completed else "uploading", "partSizeBytes": api.part_size, "completedParts": done}
+                held = api.uploads[int(upload[1]) - 1]
+                done = [{"partNumber": n, "etag": f'"etag-{n}"'} for n in sorted(held["parts"])]
+                status = {"status": "complete" if held["completed"] else "uploading", "partSizeBytes": api.part_size, "completedParts": done}
                 api.status_calls += 1
-                if api.completed is not None:
+                if held["completed"] is not None:
                     found = api.verification
                     if isinstance(found, list):
                         found = found.pop(0) if len(found) > 1 else found[0]
                     if callable(found):
-                        found = api.verification = found(api.completed)  # worked out once, like the real check
+                        found = api.verification = found(held["completed"])  # worked out once, like the real check
                     status["verification"] = found
                 self._json(200, status)
 
             def do_PUT(self) -> None:
                 data = self._body()
-                number = int(self.path.split("/")[2].split("?")[0])
+                which, number = (int(x) for x in self.path.split("?")[0].split("/")[2:4])
+                parts = api.uploads[which - 1]["parts"]
                 api.put_calls[number] = api.put_calls.get(number, 0) + 1
-                if api.outage_after is not None and len(api.parts) >= api.outage_after:
+                if api.outage_after is not None and len(parts) >= api.outage_after:
                     self._json(500, {"error": "Storage is down"})
                 elif number in api.expire_once:
                     api.expire_once.discard(number)
@@ -163,13 +210,25 @@ class FakeApi:
                     api.fail_part[number] -= 1
                     self._json(500, {"error": "Try again"})
                 else:
-                    api.parts[number] = data
+                    parts[number] = data
                     self._json(200, {}, {"ETag": f'"etag-{number}"'})
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.port = self._server.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}"
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+    @property
+    def parts(self) -> dict[int, bytes]:
+        return self.uploads[-1]["parts"] if self.uploads else {}
+
+    @property
+    def completed(self) -> bytes | None:
+        return self.uploads[-1]["completed"] if self.uploads else None
+
+    @property
+    def manifest(self) -> dict | None:
+        return self.uploads[-1]["manifest"] if self.uploads else None
 
     def __enter__(self) -> "FakeApi":
         self._thread.start()

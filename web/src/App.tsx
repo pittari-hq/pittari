@@ -12,6 +12,7 @@ import { AdminPage } from "./pages/AdminPage";
 import { AgreementsPage } from "./pages/AgreementsPage";
 import { CardPage } from "./pages/CardPage";
 import { ClaimPage } from "./pages/ClaimPage";
+import { CliPage } from "./pages/CliPage";
 import { ConfirmEmailPage } from "./pages/ConfirmEmailPage";
 import { HowItWorksPage } from "./pages/HowItWorksPage";
 import { BountyPage } from "./pages/BountyPage";
@@ -28,6 +29,7 @@ import {
   ADMIN_PATH,
   AGREEMENTS_PATH,
   cardPath,
+  cliPath,
   confirmEmailPath,
   FAQ_PATH,
   HOW_IT_WORKS_PATH,
@@ -62,6 +64,7 @@ export function AppRoutes() {
             element={<GoogleCallbackPage />}
           />
           <Route path="/claim/:token" element={<ClaimPage />} />
+          <Route path={cliPath(":code")} element={<CliPage />} />
           <Route path={cardPath(":id")} element={<CardPage />} />
           <Route path={requestPath(":token")} element={<RequestPage />} />
           <Route

@@ -36,7 +36,8 @@ pittari quote --review none --no-upload
 | `pittari quote` | The same. `--limit 10` keeps up to 10 task definitions. `--no-upload` skips the upload question. `--json` prints the quote as JSON |
 | `pittari continue` | Add your saved task definitions to a profile on pittari.com |
 | `pittari check rq_…` | Check your work against a buyer's request, on your computer. Nothing goes to Pittari |
-| `pittari upload` | Send a task's sessions and code so Pittari can verify it. `--request rq_…` sends the task a buyer asked for |
+| `pittari upload` | Sign in, then send each task's sessions and code so Pittari can verify it. `--request rq_…` sends only the task a buyer asked for |
+| `pittari logout` | Sign out on this computer |
 | `pittari scan` | List the tools and projects found. Uploads nothing |
 | `pittari inspect` | List the largest sessions found |
 | `pittari link` | Show the link from your last upload |
@@ -75,7 +76,7 @@ The CLI uploads your task definitions to pittari.com only if you say yes. The up
 
 Each time it runs, the CLI asks pittari.com for the latest scoring rubric and the open bounties. The request includes no session data. If the request fails or the CLI can't read the reply, it uses its bundled rubric and no bounties.
 
-A task definition from the CLI is marked "Self-reported". Each one includes a fingerprint of its session, which can't be turned back into the session. To get the "Verified" mark, run `pittari upload`: it sends the session and its code so Pittari can score them itself. An upload stays private. A buyer gets it only if you accept their offer and they pay.
+A task definition from the CLI is marked "Self-reported". Each one includes a fingerprint of its session, which can't be turned back into the session. To get the "Verified" mark, run `pittari upload`. It shows a link to sign in, then sends each task's sessions and code, so Pittari can score them itself. Before the upload, the CLI removes the secrets it recognizes from the sessions and the code, including the git history, on your computer. It can miss some. Each upload is private to Pittari. A buyer gets a task's sessions and code only if you accept their offer for that task and they pay.
 
 ## Supported tools
 

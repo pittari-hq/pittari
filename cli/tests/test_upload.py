@@ -94,6 +94,13 @@ def unpack(data: bytes) -> dict[str, bytes]:
         return {m.name: tar.extractfile(m).read() for m in tar if m.isfile()}
 
 
+def cfg_for(api: FakeApi) -> config.Config:
+    """The settings a run against this API has."""
+    cfg = config.load()
+    cfg.api_url = api.url
+    return cfg
+
+
 def upload(api: FakeApi, path: Path, *more: str) -> int:
     return run("upload", "--yes", "--json", "--api-url", api.url, *more, *source(path))
 
@@ -166,24 +173,90 @@ def test_uncommitted_changes_go_as_a_patch_with_secrets_removed(saved: Path, rep
     assert manifest["secretsRemovedFromCode"] == 1
 
 
-def test_a_secret_in_the_history_is_named_and_asked_about(saved: Path, repo: dict, monkeypatch, capsys):
+def history_of(files: dict[str, bytes], manifest: dict, tmp_path: Path) -> tuple[Path, str]:
+    """The uploaded git history, cloned: the clone, and everything in it as text (every version of every file, and every message)."""
+    bundle = tmp_path / "sent.bundle"
+    bundle.write_bytes(files[manifest["code"][0]["history"]])
+    clone = tmp_path / "sent"
+    subprocess.run(["git", "clone", "-q", str(bundle), str(clone)], check=True, capture_output=True)
+    return clone, git(clone, "log", "--all", "-p", "--format=%H %B")
+
+
+def test_a_secret_in_the_history_is_removed_before_it_goes(saved: Path, repo: dict, tmp_path: Path, capsys):
     root = repo["root"]
     git(root, "reset", "-q", "--hard", repo["base"], when=DURING[0])
-    commit(root, DURING[0], {"config/prod.env": f"STRIPE_KEY={FAKE_KEY}\n"}, "oops")
-    commit(root, DURING[1], {"config/prod.env": "STRIPE_KEY=\n"}, "remove it")
+    oops = commit(root, DURING[0], {"config/prod.env": f"STRIPE_KEY={FAKE_KEY}\n"}, "oops")
+    end = commit(root, DURING[1], {"config/prod.env": "STRIPE_KEY=\n"}, f"remove {FAKE_KEY}")
+    before = (git(root, "for-each-ref"), git(root, "status", "--porcelain"))
     capsys.readouterr()
-    monkeypatch.setattr("sys.stdin", io.StringIO(""))  # nobody at the keyboard
-    with FakeApi() as api:
-        assert run("upload", "--api-url", api.url, *source(saved)) == 1
-        assert api.init_calls == 0
-    err = capsys.readouterr().err
-    assert "1 secret in the git history of example-dev/widget" in err
-    assert "config/prod.env" in err and FAKE_KEY not in err
-    assert not list(config.load().out.glob("*.pittari.tar.zst"))
-
     with FakeApi(part_size=4096) as api:
-        assert upload(api, saved) == 0  # --yes sends it as it is
-        assert api.manifest["code"][0]["secretsInHistory"] == 1
+        assert run("upload", "--api-url", api.url, *source(saved)) == 0  # nothing is asked
+        files, manifest = unpack(api.completed), api.manifest
+    said = " ".join(capsys.readouterr().err.split())
+    assert "Uploaded example-dev/widget" in said and "2 secrets removed" in said and FAKE_KEY not in said
+
+    [task], [code] = manifest["tasks"], manifest["code"]
+    assert code["secretsRemovedFromHistory"] == 2 and code["historyLeftOut"] is None
+    clone, text = history_of(files, manifest, tmp_path)
+    assert FAKE_KEY not in text and "STRIPE_KEY=[REDACTED_SECRET]" in text and "remove [REDACTED_SECRET]" in text
+    # The commits that held it, and those after, have new ids. The manifest names both.
+    assert task["baseCommit"] == repo["base"]  # before the secret: unchanged
+    assert task["sourceEndCommit"] == end and task["endCommit"] != end
+    assert git(clone, "rev-parse", "HEAD") == task["endCommit"]
+    assert oops not in git(clone, "rev-list", "--all").split()
+    assert task["commitCount"] == 2
+    # The person's own repo still has its history as it was.
+    assert (git(root, "for-each-ref"), git(root, "status", "--porcelain")) == before
+    assert git(root, "rev-parse", "HEAD") == end
+
+
+def test_a_history_without_secrets_keeps_its_commit_ids(saved: Path, repo: dict):
+    with FakeApi(part_size=4096) as api:
+        assert upload(api, saved) == 0
+        [task], [code] = api.manifest["tasks"], api.manifest["code"]
+    assert task["endCommit"] == repo["commits"][-1] and "sourceEndCommit" not in task
+    assert code["secretsRemovedFromHistory"] == 0
+
+
+def test_files_that_arent_text_go_through_the_history_as_they_are(tmp_path: Path):
+    root = tmp_path / "work" / "assets"
+    root.mkdir(parents=True)
+    git(root, "init", "-q", "-b", "main")
+    blob, latin = b"\0\1\2" + FAKE_KEY.encode(), "caf\xe9 ".encode("latin-1") + f"KEY={FAKE_KEY}\n".encode()
+    (root / "model.bin").write_bytes(blob)
+    (root / "notes.txt").write_bytes(latin)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "assets")
+    found = gitdata.write_history(str(root), {"tc_one": git(root, "rev-parse", "HEAD")}, tmp_path / "h.bundle")
+    assert found.removed == 1 and found.paths == ["notes.txt"]
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(found.path), str(clone)], check=True, capture_output=True)
+    assert (clone / "model.bin").read_bytes() == blob  # binary: not read, not changed
+    assert (clone / "notes.txt").read_bytes() == "caf\xe9 ".encode("latin-1") + b"KEY=[REDACTED_SECRET]\n"  # other bytes kept exactly
+
+
+def test_a_history_whose_secrets_cant_be_removed_stays_behind(saved: Path, repo: dict, monkeypatch, capsys):
+    root = repo["root"]
+    commit(root, DURING[1], {"config/prod.env": f"STRIPE_KEY={FAKE_KEY}\n"}, "oops")
+    monkeypatch.setattr(gitdata, "_without_secrets", lambda source, clean: None)  # git couldn't rewrite it
+    capsys.readouterr()
+    with FakeApi(part_size=4096) as api:
+        assert run("upload", "--api-url", api.url, *source(saved)) == 0
+        files, manifest = unpack(api.completed), api.manifest
+    [code] = manifest["code"]
+    assert code["history"] is None and code["historyLeftOut"] == "secrets"
+    assert not any(name.endswith("history.bundle") for name in files)
+    assert all(FAKE_KEY.encode() not in data for data in files.values())
+    said = " ".join(capsys.readouterr().err.split())
+    assert "Git history of example-dev/widget left out · its secrets couldn't be removed" in said
+
+
+def test_a_changed_line_starting_with_a_secret_is_cleaned_in_the_patch(saved: Path, repo: dict):
+    (repo["root"] / "token.txt").write_text(FAKE_KEY + "\n")  # the patch line is "+" then the key
+    with FakeApi(part_size=4096) as api:
+        assert upload(api, saved) == 0
+        files, manifest = unpack(api.completed), api.manifest
+    assert FAKE_KEY not in files[manifest["code"][0]["changes"]].decode()
 
 
 def test_pull_requests_holding_the_tasks_commits_are_included(saved: Path, repo: dict, monkeypatch):
@@ -222,37 +295,145 @@ def test_pull_requests_holding_the_tasks_commits_are_included(saved: Path, repo:
         assert api_server.manifest["tasks"][0]["pullRequestCount"] is None
 
 
-def test_the_list_picks_which_task_definitions_go(saved: Path, repo: dict, tmp_path: Path, monkeypatch, capsys):
+def test_signing_in_comes_first_and_then_it_uploads_without_asking(saved: Path, repo: dict, monkeypatch, capsys):
     folder = config.load().out.parent / "tasks"
     [first] = list(folder.glob("tc_*.json"))
     card = json.loads(first.read_text())
     second = {**card, "id": "tc_" + "0" * 24, "task": {**card["task"], "title": "A task whose session is gone"}}
     (folder / f"{second['id']}.json").write_text(json.dumps(second))
-    seen: dict = {}
-
-    def choose(console, items, **kw):
-        seen["names"] = [i.cells[0] for i in items]
-        seen["question"] = kw["question"]({i.id for i in items})
-        return {i.id for i in items}
-
+    opened: list[str] = []
     monkeypatch.setattr(cli, "_interactive", lambda: True)
-    monkeypatch.setattr(picker, "choose", choose)
-    monkeypatch.setattr(cli.err, "input", lambda *a, **k: "")
+    monkeypatch.setattr(cli.webbrowser, "open", opened.append)
+    monkeypatch.setattr(cli.err, "input", lambda *a, **k: pytest.fail("an upload asked a question"))
+    monkeypatch.setattr(picker, "choose", lambda *a, **k: pytest.fail("an upload showed a list"))
     capsys.readouterr()
     with FakeApi(part_size=4096) as api:
         assert run("upload", "--api-url", api.url, *source(saved)) == 0
+        assert api.sign_ins == 1 and api.upload_auth == ["Bearer clt_made_up_1"]
         assert len(api.manifest["tasks"]) == 1
-    assert "A task whose session is gone" in seen["names"]
-    assert seen["question"] == "Upload 2 task definitions with their sessions and code?"
-    out = capsys.readouterr()
-    assert "Session not found" in out.err and "1 task definition left out" in out.err
-    assert "Uploaded 1 task definition" in out.err and "https://app.example.test/claim/clm_1" in out.out
+        link = f"{api.web_url}/cli/cli_Zk3vQ9made-up_1"
+        shown = capsys.readouterr()
+        said = " ".join(shown.err.split())
+        # The link, then the code the page shows, then who it is, then the upload.
+        order = ["Sign in to upload", link, "Code ZK3-VQ9", "✓ Signed in as sam-rivera", "Session not found · 1 task definition left out", "✓ Uploaded example-dev/widget · 1 task definition"]
+        assert [said.index(part) for part in order] == sorted(said.index(part) for part in order)
+        assert opened == [link]
+        assert "claim/" not in shown.out + shown.err and "clt_made_up" not in shown.out + shown.err
+        assert "Uploaded" in shown.out and card["task"]["title"] in " ".join(shown.out.split())
 
-    monkeypatch.setattr(picker, "choose", lambda *a, **k: None)
+        # The sign-in is kept, readable only by this user, so the next run doesn't ask for it.
+        kept = config.state_dir() / "credentials.json"
+        assert kept.stat().st_mode & 0o777 == 0o600 and "clt_made_up_1" in kept.read_text()
+        assert run("upload", "--fresh", "--api-url", api.url, *source(saved)) == 0
+        assert api.sign_ins == 1 and len(api.uploads) == 2
+        assert "Sign in to upload" not in capsys.readouterr().err
+
+
+def test_someone_who_never_signs_in_uploads_nothing(saved: Path, monkeypatch, capsys):
+    monkeypatch.setattr(client, "SIGN_IN_TIMEOUT_S", 0)
+    capsys.readouterr()
     with FakeApi() as api:
+        api.approve_on = None
         assert run("upload", "--api-url", api.url, *source(saved)) == 1
-        assert api.init_calls == 0
-    assert "Nothing was uploaded" in capsys.readouterr().err
+        assert api.init_calls == 0 and api.token_polls == 1
+    said = " ".join(capsys.readouterr().err.split())
+    assert "Sign-in timed out · run pittari upload again for a new link" in said
+    assert client.saved_sign_in(cfg_for(api)) is None
+    assert not list(config.load().out.glob("*.pittari.tar.zst"))
+
+
+def test_waiting_for_the_sign_in_asks_until_it_is_there():
+    with FakeApi() as api:
+        api.approve_on = 3
+        cfg = config.load()
+        cfg.api_url = api.url
+        slept: list[float] = []
+        held = client.wait_for_sign_in(cfg, client.start_sign_in(cfg), sleep=slept.append)
+        assert held == {"token": "clt_made_up_1", "name": "sam-rivera"} and slept == [2, 2]
+        assert client.signed_in_as(cfg) == held
+
+
+def test_a_sign_in_the_server_no_longer_takes_is_replaced(saved: Path, capsys):
+    with FakeApi(part_size=4096) as api:
+        assert upload(api, saved) == 0
+        api.tokens.clear()  # signed out everywhere, or 90 days on
+        assert upload(api, saved, "--fresh") == 0
+        assert api.sign_ins == 2 and api.upload_auth == ["Bearer clt_made_up_1", "Bearer clt_made_up_2"]
+
+
+def test_signing_out_ends_the_sign_in_here_and_at_pittari(saved: Path, capsys):
+    with FakeApi(part_size=4096) as api:
+        assert upload(api, saved) == 0
+        capsys.readouterr()
+        assert run("logout", "--api-url", api.url) == 0
+        assert api.signed_out == ["clt_made_up_1"] and client.saved_sign_in(cfg_for(api)) is None
+        assert "Signed out" in capsys.readouterr().err
+        assert run("logout", "--api-url", api.url) == 0
+        assert "Not signed in" in capsys.readouterr().err and len(api.signed_out) == 1
+
+
+def test_what_already_went_isnt_sent_again(saved: Path, capsys):
+    with FakeApi(part_size=4096) as api:
+        assert upload(api, saved) == 0
+        capsys.readouterr()
+        assert run("upload", "--api-url", api.url, *source(saved)) == 0
+        assert len(api.uploads) == 1
+        assert "Already uploaded 1 task definition" in " ".join(capsys.readouterr().err.split())
+        assert upload(api, saved) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["uploads"] == [] and len(out["alreadyUploaded"]) == 1 and len(api.uploads) == 1
+        assert upload(api, saved, "--fresh") == 0 and len(api.uploads) == 2
+
+
+def test_each_repo_goes_as_its_own_upload_as_soon_as_it_is_ready(tmp_path: Path, repo: dict, capsys):
+    other = tmp_path / "work" / "gadget"
+    other.mkdir(parents=True)
+    git(other, "init", "-q", "-b", "main")
+    git(other, "remote", "add", "origin", "git@github.com:Example-Dev/Gadget.git")
+    commit(other, BEFORE, {"src/parse.py": "def parse():\n    pass\n"}, "start")
+    commit(other, DURING[0], {"src/parse.py": BODY}, f"add parser {FAKE_KEY}")
+    steps = session_steps(other)
+    steps[0] = {**steps[0], "text": "Write a parser for the config format"}
+    steps[1] = {**steps[1], "tool_input": {"file_path": str(other / "src/parse.py"), "content": BODY}}
+    path = write_sessions(
+        tmp_path / "two.jsonl",
+        [
+            {"id": "one", "cwd": str(repo["root"]), "steps": session_steps(repo["root"])},
+            {"id": "helper", "cwd": str(repo["root"]), "parent_session_id": "one", "steps": session_steps(repo["root"])[:3]},
+            {"id": "two", "cwd": str(other), "steps": steps},
+        ],
+    )
+    assert run("quote", "--review", "none", "--no-upload", "--json", *source(path)) == 0
+    capsys.readouterr()
+    with FakeApi(part_size=4096) as api:
+        assert run("upload", "--json", "--api-url", api.url, *source(path)) == 0
+        out = json.loads(capsys.readouterr().out)
+        sent = {u["manifest"]["code"][0]["remote"]: (u["manifest"], unpack(u["completed"])) for u in api.uploads}
+    assert out["taskCount"] == 2 and [u["uploadId"] for u in out["uploads"]] == ["upl_1", "upl_2"]
+    assert all(len(u["taskIds"]) == 1 and "uploadToken" not in u for u in out["uploads"])
+    assert set(sent) == {"github.com/example-dev/widget", "github.com/example-dev/gadget"}
+    widget, gadget = sent["github.com/example-dev/widget"], sent["github.com/example-dev/gadget"]
+    # Each holds its own sessions, task definition and history, and nothing of the other's.
+    assert widget[0]["sessionCount"] == 2 and gadget[0]["sessionCount"] == 1
+    assert widget[0]["tasks"][0]["id"] != gadget[0]["tasks"][0]["id"]
+    for manifest, files in (widget, gadget):
+        assert [n for n in files if n.startswith("task-definitions/")] == [f"task-definitions/{manifest['tasks'][0]['id']}.json"]
+        assert len(manifest["code"]) == 1 and sum(n.endswith("history.bundle") for n in files) == 1
+    assert gadget[0]["code"][0]["secretsRemovedFromHistory"] == 1 and widget[0]["code"][0]["secretsRemovedFromHistory"] == 0
+    assert not list(config.load().out.glob("*.pittari.tar.zst"))  # nothing is left behind once it has gone
+
+
+def test_a_sign_in_that_ends_mid_upload_says_to_run_it_again(saved: Path, monkeypatch, capsys):
+    def refuse(*a, **k):
+        raise client.ApiError(401, "Sign in again.")
+
+    with FakeApi(part_size=4096) as api:
+        assert upload(api, saved) == 0
+        monkeypatch.setattr(client, "upload_trace_bundle", refuse)
+        capsys.readouterr()
+        assert run("upload", "--fresh", "--api-url", api.url, *source(saved)) == 1
+    assert "Signed out · run pittari upload again to sign in" in " ".join(capsys.readouterr().err.split())
+    assert client.saved_sign_in(cfg_for(api)) is None
 
 
 def test_a_task_can_be_named_and_an_unknown_one_stops_the_upload(saved: Path, capsys):
@@ -273,18 +454,23 @@ def test_a_second_run_continues_the_unfinished_upload(saved: Path, monkeypatch):
     monkeypatch.setattr(client, "upload_trace_bundle", lambda *a, **k: real(*a, **k, sleep=lambda _s: None))  # no waits between retries
     with FakeApi(part_size=4096) as api:
         api.outage_after = 1
-        assert run("upload", "--yes", "--api-url", api.url, *source(saved)) == 1
+        assert run("upload", "--api-url", api.url, *source(saved)) == 1
+        assert client.uploaded(cfg_for(api)) == {}  # not remembered as sent until it is whole
         api.outage_after = None
         api.put_calls.clear()
         assert run("upload", "--json", "--api-url", api.url, "--agent", "generic") == 0
-        assert 1 not in api.put_calls and api.init_calls == 1
+        assert 1 not in api.put_calls and api.init_calls == 1 and api.sign_ins == 1
+        assert api.completed is not None and len(client.uploaded(cfg_for(api))) == 1
 
 
 def test_a_local_preview_sends_nothing(saved: Path, capsys):
     capsys.readouterr()
-    assert run("upload", "--local-preview", "--json", "--web-url", "http://localhost:5173", *source(saved)) == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["claimUrl"].startswith("http://localhost:5173/") and out["taskCount"] == 1
+    assert run("upload", "--local-preview", "--json", *source(saved)) == 0
+    shown = capsys.readouterr()
+    out = json.loads(shown.out)
+    [bundle] = out["bundles"]
+    assert out["taskCount"] == 1 and Path(bundle["path"]).is_file()  # packed and kept, to look at
+    assert "Sign in" not in shown.err and not (config.state_dir() / "uploaded.json").exists()
 
 
 def test_a_repo_with_no_commits_still_sends_the_session(tmp_path: Path, monkeypatch):
@@ -293,7 +479,7 @@ def test_a_repo_with_no_commits_still_sends_the_session(tmp_path: Path, monkeypa
     git(root, "init", "-q")
     code = gitdata.task_code(str(root), None, None)
     assert code.end is None and code.commits == []
-    assert gitdata.write_history(str(root), {}, tmp_path / "x.bundle") is False
+    assert gitdata.write_history(str(root), {}, tmp_path / "x.bundle").path is None
 
 
 def test_the_users_repo_is_left_as_it_was(saved: Path, repo: dict):

@@ -233,6 +233,12 @@ Resources:
         Account:
           Type: HttpApi
           Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/account/{proxy+}" }
+        CliMe:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: /v1/cli/me }
+        CliSignIn:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/cli/{proxy+}" }
         Claim:
           Type: HttpApi
           Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/claim/{token}" }

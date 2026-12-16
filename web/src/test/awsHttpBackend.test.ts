@@ -494,3 +494,37 @@ it("reads the admin queue, and tells everyone else there is nothing there", asyn
   status = 500;
   await expect(backend.getAdminQueue()).rejects.toThrow();
 });
+
+it("approves a CLI sign-in as the signed-in account, and tells a link that doesn't work from a failure", async () => {
+  const path = "/v1/cli/sign-ins/cli_abc123/approve";
+  answers[path] = { name: "sam" };
+  await backend.login({ email: "sam@x.com", password: "made up" });
+  requests.length = 0;
+  expect(await backend.approveCliSignIn("cli_abc123")).toEqual({ name: "sam" });
+  // Nothing rides along but who is signed in: the code is in the address, and there is no body.
+  expect(requests).toEqual([
+    {
+      method: "POST",
+      path,
+      headers: { Accept: "application/json", ...SIGNED_IN },
+    },
+  ]);
+
+  // Never made or expired, and used with another account: both are a link that doesn't work.
+  answers[path] = { error: "This link doesn't work." };
+  status = 404;
+  expect(await backend.approveCliSignIn("cli_abc123")).toBeNull();
+  status = 409;
+  expect(await backend.approveCliSignIn("cli_abc123")).toBeNull();
+  // Anything else is a failure, in the server's words.
+  status = 401;
+  answers[path] = { error: "Sign in first." };
+  await expect(backend.approveCliSignIn("cli_abc123")).rejects.toThrow(
+    "Sign in first.",
+  );
+  status = 500;
+  answers[path] = { error: "Something went wrong. Try again." };
+  await expect(backend.approveCliSignIn("cli_abc123")).rejects.toThrow(
+    "Something went wrong. Try again.",
+  );
+});

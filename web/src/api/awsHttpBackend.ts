@@ -267,6 +267,23 @@ export class AwsHttpBackend implements PittariApi {
     });
   }
 
+  async approveCliSignIn(code: string): Promise<{ name: string } | null> {
+    try {
+      return await this.request<{ name: string }>(
+        `/v1/cli/sign-ins/${encodeURIComponent(code)}/approve`,
+        { method: "POST" },
+      );
+    } catch (err) {
+      // Never made or older than 10 minutes (404), or used with another account (409).
+      if (
+        err instanceof HttpError &&
+        (err.status === 404 || err.status === 409)
+      )
+        return null;
+      throw err;
+    }
+  }
+
   async sendEmailConfirmation(): Promise<User> {
     return this.request<User>("/v1/account/email-confirmation", {
       method: "POST",

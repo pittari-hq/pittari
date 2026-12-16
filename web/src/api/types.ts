@@ -357,6 +357,13 @@ export interface PittariApi {
   /** Finish the round trip from the "confirm your email" link (`eml_...`). */
   confirmEmail(token: string): Promise<void>;
 
+  /**
+   * Sign the CLI that printed this link (`cli_...`) in to the signed-in account. Gives back what
+   * the account is shown as. Null when the link doesn't work: nobody made it, it is more than
+   * 10 minutes old, or another account used it.
+   */
+  approveCliSignIn(code: string): Promise<{ name: string } | null>;
+
   /** Send the signed-in account its "confirm your email" link again. */
   sendEmailConfirmation(): Promise<User>;
   /** Ask Pittari to delete the sessions and code the account sent. Asking twice keeps the first date. */

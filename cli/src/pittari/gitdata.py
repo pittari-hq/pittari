@@ -2,12 +2,12 @@
 
 For each task: the commit the session started from, the commit it ended on, and the
 commits in between. The history goes as a git bundle with one ref per task, and
-changes nobody committed go as a patch. Git history can't have secrets taken out
-without rewriting every commit after them, so `scan_history` only finds them, and the
-person decides whether to send it.
+changes nobody committed go as a patch. Secrets are taken out of both. For the history
+that means a copy with the commits rewritten, so a commit that held a secret, and every
+commit after it, has a different id in the bundle than in the checkout.
 
-The person's repo is never changed: the bundle is made in a throwaway repo that
-borrows the checkout's objects.
+The person's repo is never changed: the bundle is made in throwaway repos, the first of
+which borrows the checkout's objects.
 """
 
 from __future__ import annotations
@@ -33,6 +33,12 @@ MAX_CHANGED_FILE_BYTES = 1024 * 1024
 # How much of the history is read for secrets. Larger files are rarely written by hand.
 MAX_SCAN_BLOB_BYTES = 1024 * 1024
 MAX_SCAN_BYTES = 256 * 1024 * 1024
+# The most text a history can hold and still have its secrets removed. Past this it doesn't go.
+MAX_CLEAN_BYTES = 1024 * 1024 * 1024
+REWRITE_TIMEOUT_S = 1800
+# Why a repo's history isn't in the upload.
+HAS_SECRETS = "secrets"  # it holds secrets that couldn't be taken out
+TOO_LARGE = "large"
 
 _REFLOG_TIME = re.compile(r"@\{(\d+)\}$")
 
@@ -44,6 +50,19 @@ class TaskCode:
     end: str | None  # where it ended; None when it never had a commit
     commits: list[str] = field(default_factory=list)  # base..end, oldest first
     current: bool = False  # the checkout is still on `end`, so its uncommitted changes may be the task's
+
+
+@dataclass
+class History:
+    """A repo's history as it goes in an upload."""
+
+    path: Path | None = None  # the git bundle, or None when the history doesn't go
+    removed: int = 0  # secrets taken out of it
+    paths: list[str] = field(default_factory=list)  # the files they were in
+    # Commits whose id changed because a secret was taken out of them or of one before them:
+    # the id in the checkout -> the id in the bundle.
+    renamed: dict[str, str] = field(default_factory=dict)
+    left_out: str = ""  # HAS_SECRETS or TOO_LARGE when there is no bundle for that reason
 
 
 @dataclass
@@ -111,32 +130,147 @@ def task_code(root: str, started: dt.datetime | None, ended: dt.datetime | None,
     return TaskCode(root, base, end, commits, current=end == head)
 
 
-def write_history(root: str, refs: dict[str, str], out: Path) -> bool:
-    """Write a git bundle holding every commit up to each ref's commit, and nothing else.
+def write_history(root: str, refs: dict[str, str], out: Path) -> History:
+    """Write a git bundle holding every commit up to each ref's commit, with secrets removed, and nothing else.
 
-    `refs` maps a name to a commit; the bundle gets `refs/tasks/<name>` for each.
+    `refs` maps a name to a commit; the bundle gets `refs/tasks/<name>` for each. When a secret
+    is found, the bundle holds rewritten commits and `renamed` says which ids changed. A history
+    whose secrets can't be removed is left out: it never goes as it is.
     """
     common = _out(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not common or not refs:
-        return False
-    tmp = tempfile.mkdtemp(prefix="pittari-git-")
+        return History()
+    tmp = Path(tempfile.mkdtemp(prefix="pittari-git-"))
+    source, clean = str(tmp / "source"), str(tmp / "clean")
     try:
-        if not _ok(_git(tmp, "init", "--bare", "-q")):
-            return False
-        (Path(tmp) / "objects" / "info" / "alternates").write_text(os.path.join(common, "objects") + "\n")
+        if not _ok(_git(str(tmp), "init", "--bare", "-q", source)):
+            return History()
+        (Path(source) / "objects" / "info" / "alternates").write_text(os.path.join(common, "objects") + "\n")
         shallow = Path(common) / "shallow"
         if shallow.is_file():
-            shutil.copyfile(shallow, Path(tmp) / "shallow")
+            shutil.copyfile(shallow, Path(source) / "shallow")
         for name, sha in refs.items():
-            if not _ok(_git(tmp, "update-ref", f"refs/tasks/{name}", sha)):
-                return False
+            if not _ok(_git(source, "update-ref", f"refs/tasks/{name}", sha)):
+                return History()
+        history = _without_secrets(source, clean)
+        if history is None:
+            # The copy couldn't be made. The history still goes if reading it finds nothing to remove.
+            scan = scan_history(root, sorted(set(refs.values())))
+            if scan.secrets or not scan.complete:
+                return History(left_out=HAS_SECRETS if scan.secrets else TOO_LARGE)
+            history = History()
+        if history.left_out:
+            return history
+        repo = clean if history.removed else source
         # So a clone of the bundle checks out the first task's last commit.
-        if not _ok(_git(tmp, "symbolic-ref", "HEAD", f"refs/tasks/{next(iter(refs))}")):
-            return False
+        if not _ok(_git(repo, "symbolic-ref", "HEAD", f"refs/tasks/{next(iter(refs))}")):
+            return History()
         out.parent.mkdir(parents=True, exist_ok=True)
-        return _ok(_git(tmp, "bundle", "create", "-q", str(out), "--all", timeout=1800)) and out.is_file()
+        if _ok(_git(repo, "bundle", "create", "-q", str(out), "--all", timeout=1800)) and out.is_file():
+            history.path = out
+            return history
+        return History()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+class _TooLarge(Exception):
+    pass
+
+
+def _without_secrets(source: str, clean: str) -> History | None:
+    """Copy the repo at `source` into a new one at `clean`, taking secrets out of every file and message.
+
+    Git writes the history out as a stream, `_clean_stream` edits it on the way, and git reads it
+    back in. None when git couldn't do that. With nothing removed, `clean` is left unused.
+    """
+    marks = Path(clean) / "pittari-marks"
+    # Newer gits stop at a signed commit unless told what to do with the signature; older ones don't know the flag.
+    for extra in (["--signed-commits=strip"], []):
+        shutil.rmtree(clean, ignore_errors=True)
+        if not _ok(_git(os.path.dirname(clean), "init", "--bare", "-q", clean)):
+            return None
+        export = ["git", "-C", source, "fast-export", "--all", "--show-original-ids", "--reencode=yes", "--signed-tags=strip", "--tag-of-filtered-object=drop", *extra]
+        load = ["git", "-C", clean, "fast-import", "--quiet", "--force", f"--export-marks={marks}"]
+        try:
+            with (
+                subprocess.Popen(export, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as reader,
+                subprocess.Popen(load, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as writer,
+            ):
+                killer = threading.Timer(REWRITE_TIMEOUT_S, lambda: (reader.kill(), writer.kill()))
+                killer.start()
+                try:
+                    history, commits = _clean_stream(reader.stdout, writer.stdin)
+                    writer.stdin.close()
+                except _TooLarge:
+                    reader.kill()
+                    writer.kill()
+                    return History(left_out=TOO_LARGE)
+                except (OSError, ValueError):
+                    reader.kill()
+                    writer.kill()
+                    continue
+                finally:
+                    killer.cancel()
+        except OSError:
+            return None
+        if reader.returncode or writer.returncode:
+            continue
+        if history.removed:
+            try:
+                new = dict(line.split() for line in marks.read_text().splitlines() if line.strip())
+            except (OSError, ValueError):
+                return None
+            history.renamed = {old: new[mark] for mark, old in commits.items() if mark in new and new[mark] != old}
+        return history
+    return None
+
+
+def _clean_stream(src, dst) -> tuple[History, dict[str, str]]:
+    """Pass a `git fast-export` stream on with secrets removed from file contents and commit messages.
+
+    Returns what was removed, and each commit's mark with the id it had. Files that aren't text, or
+    are larger than anyone writes by hand, go through as they are.
+    """
+    history, commits = History(), {}
+    kind, mark, checked = b"", b"", 0
+    changed: set[bytes] = set()  # the marks of the files a secret was taken out of
+    hits: set[str] = set()
+    for line in iter(src.readline, b""):
+        if line.startswith(b"data "):
+            size = int(line[5:])
+            body = src.read(size)
+            if len(body) != size:
+                raise ValueError("The stream ended early.")
+            if size <= MAX_SCAN_BLOB_BYTES and b"\0" not in body[:8192]:
+                checked += size
+                if checked > MAX_CLEAN_BYTES:
+                    raise _TooLarge
+                found: dict[str, int] = {}
+                # Bytes that aren't UTF-8 come back out exactly as they went in.
+                text = scrub.clean_text(body.decode("utf-8", "surrogateescape"), found)
+                if found:
+                    body = text.encode("utf-8", "surrogateescape")
+                    history.removed += sum(found.values())
+                    if kind == b"blob":
+                        changed.add(mark)
+            dst.write(b"data %d\n" % len(body))
+            dst.write(body)
+            continue
+        word = line.split(b" ", 1)[0].strip()
+        if word in (b"blob", b"commit", b"tag", b"reset"):
+            kind, mark = word, b""
+        elif word == b"mark":
+            mark = line[5:].strip()
+        elif word == b"original-oid" and kind == b"commit" and mark:
+            commits[mark.decode()] = line.split()[1].decode()
+        elif word == b"M" and changed:
+            parts = line.rstrip(b"\n").split(b" ", 3)
+            if len(parts) == 4 and parts[2] in changed:
+                hits.add(parts[3].decode("utf-8", "replace").strip('"'))
+        dst.write(line)
+    history.paths = sorted(hits)
+    return history, commits
 
 
 def _ok(r: subprocess.CompletedProcess | None) -> bool:
@@ -167,7 +301,16 @@ def changes(root: str) -> tuple[str, int, int]:
     if not text.strip():
         return "", 0, 0
     found: dict[str, int] = {}
-    return scrub.clean_text(text, found), files, sum(found.values())
+    return _clean_patch(text, found), files, sum(found.values())
+
+
+def _clean_patch(text: str, found: dict[str, int]) -> str:
+    """A patch with secrets removed. Each changed line is also read without its + or -, which can hide where a secret starts."""
+    lines = scrub.clean_text(text, found).split("\n")
+    for i, line in enumerate(lines):
+        if line[:1] in ("+", "-") and not line.startswith(("+++", "---")):
+            lines[i] = line[0] + scrub.clean_text(line[1:], found)
+    return "\n".join(lines)
 
 
 def write_changes(root: str, out: Path) -> tuple[int, int]:

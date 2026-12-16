@@ -4,6 +4,7 @@ A task definition names one session. The upload holds that session and the subag
 sessions it started, the history of the repo it ran in up to the task's last commit,
 the commit it started from, what was left uncommitted, and the pull requests its
 commits are in. That is what's needed to set the task up again and check it.
+Secrets are taken out of all of it before anything is packed.
 
 Bundle paths, next to the session tables:
 
@@ -31,7 +32,10 @@ class Task:
     session: dict | None = None  # the fields in SESSION_FIELDS, once the session is found
     matches: bool = False  # the session still holds what the definition was made from
     subagents: int = 0
-    code: gitdata.TaskCode | None = None
+    code: gitdata.TaskCode | None = None  # `base` and `end` are the ids in the bundle
+    # The same two commits as the checkout names them, when taking a secret out changed their ids.
+    source_base: str | None = None
+    source_end: str | None = None
     pulls: list[dict] | None = None  # None when they weren't looked up
 
     @property
@@ -48,7 +52,9 @@ class Repo:
     history: Path | None = None
     changes: Path | None = None
     changed_files: int = 0
-    scan: gitdata.HistoryScan = field(default_factory=gitdata.HistoryScan)
+    removed: int = 0  # secrets taken out of the history
+    secret_paths: list[str] = field(default_factory=list)  # the files they were in
+    left_out: str = ""  # gitdata.HAS_SECRETS or gitdata.TOO_LARGE when the history doesn't go
 
     @property
     def name(self) -> str:
@@ -73,6 +79,8 @@ class TaskSink:
         # The session each definition was made from, as the quote saved it.
         self.named = {key: self.tasks[i] for i, key in (sessions or {}).items() if i in self.tasks}
         self.parents: dict[tuple[str, str], Task] = dict(self.named)
+        # Every session passed on, and the task it goes with.
+        self.owner: dict[tuple[str, str], Task] = {}
 
     def write(self, session: dict, turns: list[dict], steps: list[dict], runs: list[dict]) -> None:
         agent, sid = session["agent"], str(session["session_id"])
@@ -94,10 +102,12 @@ class TaskSink:
                 old = (task.session["agent"], str(task.session["session_id"]))
                 self.keys.discard(old)
                 self.parents.pop(old, None)
+                self.owner.pop(old, None)
             task.session = {k: session.get(k) for k in SESSION_FIELDS}
             task.matches = matches
             self.parents[(agent, sid)] = task
         self.keys.add((agent, sid))
+        self.owner[(agent, sid)] = task
         self.inner.write(session, turns, steps, runs)
 
     def _by_opening(self, agent: str, sid: str, steps: list[dict]) -> Task | None:
@@ -109,6 +119,21 @@ class TaskSink:
 
     def found(self) -> list[Task]:
         return [t for t in self.tasks.values() if t.session]
+
+    def keys_of(self, tasks: list[Task]) -> set[tuple[str, str]]:
+        """The sessions that go with these tasks: each one's own and the subagent sessions it started."""
+        wanted = {id(t) for t in tasks}
+        return {key for key, task in self.owner.items() if id(task) in wanted and key in self.keys}
+
+
+def groups(tasks: list[Task]) -> list[list[Task]]:
+    """The tasks that go in one upload together: those in the same repo, whose history is sent once. A task with no repo goes alone."""
+    out: dict[str, list[Task]] = {}
+    for t in tasks:
+        s = t.session or {}
+        key = s["repo_fingerprint"] if s.get("repo_root") and s.get("repo_fingerprint") else f"task:{t.id}"
+        out.setdefault(key, []).append(t)
+    return list(out.values())
 
 
 def read_code(
@@ -136,10 +161,15 @@ def read_code(
             t.code = gitdata.task_code(repo.root, t.session.get("started_at"), t.session.get("ended_at"), to_head=to_head)
         refs = {t.id: t.code.end for t in repo.tasks if t.code.end}
         if refs:
-            path = folder / "code" / repo.fingerprint / "history.bundle"
-            repo.history = path if gitdata.write_history(repo.root, refs, path) else None
-            on_step(f"Checking the history of {repo.name} for secrets")
-            repo.scan = gitdata.scan_history(repo.root, sorted(set(refs.values())))
+            on_step(f"Removing secrets from {repo.name}")
+            sent = gitdata.write_history(repo.root, refs, folder / "code" / repo.fingerprint / "history.bundle")
+            repo.history, repo.removed, repo.secret_paths, repo.left_out = sent.path, sent.removed, sent.paths, sent.left_out
+            for t in repo.tasks:
+                # The manifest names commits as the bundle holds them, and keeps the checkout's ids beside them.
+                base, end = t.code.base, t.code.end
+                t.code.base, t.code.end = sent.renamed.get(base, base), sent.renamed.get(end, end)
+                if (t.code.base, t.code.end) != (base, end):
+                    t.source_base, t.source_end = base, end
         if any(t.code.current for t in repo.tasks):
             path = folder / "code" / repo.fingerprint / "changes.patch"
             repo.changed_files, removed = gitdata.write_changes(repo.root, path)
@@ -197,6 +227,7 @@ def manifest(prepared: Prepared, request: str | None = None) -> dict:
                 "repoFingerprint": repo.fingerprint if repo else None,
                 "baseCommit": code.base if code else None,
                 "endCommit": code.end if code else None,
+                **({"sourceBaseCommit": t.source_base, "sourceEndCommit": t.source_end} if t.source_end else {}),
                 "commitCount": len(code.commits) if code else 0,
                 "uncommittedChanges": bool(repo and repo.changes and code and code.current),
                 "pullRequestCount": len(t.pulls) if t.pulls is not None else None,
@@ -212,8 +243,8 @@ def manifest(prepared: Prepared, request: str | None = None) -> dict:
                 "history": f"code/{r.fingerprint}/history.bundle" if r.history else None,
                 "changes": f"code/{r.fingerprint}/changes.patch" if r.changes else None,
                 "changedFiles": r.changed_files,
-                "secretsInHistory": r.scan.secrets,
-                "historyFullyChecked": r.scan.complete,
+                "secretsRemovedFromHistory": r.removed,
+                "historyLeftOut": r.left_out or None,
             }
             for r in prepared.repos
         ],

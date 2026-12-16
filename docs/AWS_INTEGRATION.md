@@ -72,7 +72,7 @@ A buyer asks for the work behind one task definition, with their own criteria an
 - **Email first.** A seller hears about a request only after its buyer has opened the link sent to their address. A seller is emailed only at an address they have confirmed: a Google sign-in, or the link sent when a password account is made.
 - **What a buyer sees.** Before the seller accepts: the task's title, their own criteria and offer, and the status. After: met or not met for each criterion, and whether the task is verified. Never the reasons, and never sessions or code. Those are sent by Pittari's team after payment.
 - **Checking.** When an upload is complete and has an owner, the server starts the verifier with `{ uploadId, bundleSha256, sizeBytes, tasks: [{ cardId, fingerprint }], request? }`. The verifier is a separate function with its own role: it can read that bundle, call Anthropic, and send its report back to the API function. It can't read or write the table. It runs the CLI's own scoring code on the bundle. For each task whose session matches the card's fingerprint, the server replaces the card's `work`, `scores`, `rubric`, `counts`, `estimate` and `reviewedBy` with the verifier's and sets `verified`. The title, summary and acceptance criteria stay as the seller wrote them.
-- **An upload for a request** (`requestId` on `POST /v1/uploads`) belongs to the task's owner as soon as it is complete, with no claim link to open. Its report also fills in `met` for each of the request's criteria.
+- **An upload for a request** (`requestId` on `POST /v1/uploads`) belongs to the task's owner as soon as it is complete, with no claim link to open, whichever account's CLI sent it. Its report also fills in `met` for each of the request's criteria.
 - **Paid means paid.** A request is marked paid only by Stripe's signed call, for the full offer, on a request the seller accepted. After that it can't be declined, its results can't change, and its task and its owner's account can't be deleted until the seller is paid.
 - **The price.** The buyer pays the offer. The seller gets all of it. Pittari takes no fee and pays Stripe's.
 
@@ -80,9 +80,25 @@ A buyer asks for the work behind one task definition, with their own criteria an
 
 The bundle is sent in parts (S3 multipart upload behind presigned URLs) so a failed upload continues from the last finished part. All calls after the first carry `Authorization: Bearer <uploadToken>`.
 
+### Signing in from the CLI
+
+`pittari upload` signs in first, so each upload belongs to an account as soon as it arrives. The CLI starts a sign-in and shows its link. The person opens it in the web app, signs in, and presses Allow. Opening the link allows nothing by itself, since a link can be sent to anyone: the page shows the short code the terminal shows, made from the link's code, and waits for the click. The CLI asks for its token until then. The rules are in [`server/src/cliSignIn.ts`](../server/src/cliSignIn.ts).
+
+| Endpoint | Method | Who | Notes |
+| :--- | :--- | :--- | :--- |
+| `/v1/cli/sign-ins` | `POST` | Anyone | → 201 `{ code, secret, url, expiresInSeconds }`. `url` is `<web app>/cli/{code}`. `code` is `cli_…` and `secret` is `cls_…`. A sign-in lasts 10 minutes. 429 after 30 an hour from one network. |
+| `/v1/cli/sign-ins/{code}/approve` | `POST` | Signed in to the web app | → `{ name }`, what the account is shown as. The same account can send it again. 409 once another account has approved it. 404 "This link doesn't work." for a code that is unknown or has expired. |
+| `/v1/cli/sign-ins/{code}/token` | `POST` | The CLI | `{ secret }` → `{ status: "waiting" }` until someone approves, then `{ status: "approved", token, name }` once. `token` is `clt_…`. 404 for an unknown or expired code, a wrong secret, and every call after the token was given. |
+| `/v1/cli/me` | `GET` | `Authorization: Bearer <token>` | → `{ name }`. 401 "Sign in again." once the token has ended. |
+| `/v1/cli/sign-out` | `POST` | `Authorization: Bearer <token>` | Ends that token. → `{}`, always. |
+
+- **Only hashes are stored**, of the code, the secret and the token.
+- **The token lasts 90 days.** It also ends when the CLI signs out, when the account is deleted, and when every session of the account is ended.
+- **The token only says who an upload is from.** `GET /v1/cli/me`, `POST /v1/cli/sign-out` and `POST /v1/uploads` take it. No other call does, so a leaked token can't read or change the account. A web session's token doesn't work in its place either.
+
 ### `POST /v1/uploads`
 
-Starts an upload and creates an unclaimed listing. No account is needed.
+Starts an upload. With `Authorization: Bearer <token>` from a signed-in CLI, the upload belongs to that account as soon as it is complete: Pittari checks it, and it replaces older uploads as below. A token that has ended gets 401 "Sign in again." With no `Authorization` header it creates an unclaimed listing, as CLIs from before sign-in do.
 
 ```json
 {
@@ -106,9 +122,9 @@ Starts an upload and creates an unclaimed listing. No account is needed.
 
 The server keeps a checked summary of the manifest: counts, projects, and for each task definition its id, `commitCount`, `pullRequestCount` (null when the CLI couldn't look them up) and whether its history came. One upload holds at most 100 task definitions; more gets HTTP 413.
 
-A task definition counts only in the newest upload that holds it, by when the upload was made. Listings leave a replaced task out of older uploads. Once an account claims an upload that leaves an older one holding nothing, the server tags the older upload's bundle and manifest `state=replaced`, and a bucket rule deletes them a day later. The record goes 2 days later.
+A task definition counts only in the newest upload that holds it, by when the upload was made. Listings leave a replaced task out of older uploads. Once an account gets an upload that leaves an older one holding nothing, the server tags the older upload's bundle and manifest `state=replaced`, and a bucket rule deletes them a day later. The record goes 2 days later.
 
-`uploadToken` authorizes only this upload. `claimUrl` is the link the CLI prints when the upload finishes, so it must open the web app (`app.pittari.com`). `claimToken` must be unguessable: the first account to continue from `claimUrl` owns the listing. An upload over the size limit gets HTTP 413, and one over the daily limit gets 429.
+`uploadToken` authorizes only this upload. `claimUrl` is the link an older CLI prints when the upload finishes, so it must open the web app (`app.pittari.com`). A signed-in CLI gets it too and doesn't need it. `claimToken` must be unguessable: the first account to continue from `claimUrl` owns the listing. An upload over the size limit gets HTTP 413, and one over the daily limit gets 429.
 
 ### `POST /v1/uploads/{uploadId}/parts`
 

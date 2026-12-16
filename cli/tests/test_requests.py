@@ -257,7 +257,7 @@ def test_check_ends_by_offering_the_upload_and_says_who_sees_it(saved: Path, rep
         said = " ".join(capsys.readouterr().err.split())
         assert api.init_calls == 0 and f"To verify later: pittari upload --request {RQ}" in said
         # Before the question: the upload is private, and a buyer gets it only when the seller says so.
-        assert "are private to Pittari. A buyer gets yours only if you accept that buyer's offer and they pay." in said
+        assert "are private to Pittari. A buyer gets a task's sessions and code only if you accept their offer for that task and they pay." in said
         assert said.index("private to Pittari") < said.index("To verify later")
         assert "Upload to verify?" in questions[-1]
 
@@ -301,8 +301,8 @@ def test_a_request_upload_sends_the_code_as_it_is_now_and_shows_pittaris_result(
 
     shown = capsys.readouterr()
     out, err = [" ".join(line.split()) for line in shown.out.splitlines()], " ".join(shown.err.split())
-    assert "are private to Pittari. A buyer gets yours only if you accept that buyer's offer and they pay." in err
-    assert "check it for secrets. Only upload work you're authorized to share." in err
+    assert "are private to Pittari. A buyer gets a task's sessions and code only if you accept their offer for that task and they pay." in err
+    assert "Secrets the CLI recognizes are removed on your computer first. It can miss some. Only upload work you're authorized to share." in err
     assert "✓ Uploaded sessions and code · private to Pittari" in err
     assert f"✓ Verified · {card['task']['title']}" in out
     assert "✓ Fetch retries a failed request" in out and "✗ Retries back off" in out and "? There is a changelog entry" in out
@@ -400,16 +400,18 @@ def test_a_request_finds_its_session_after_a_later_quote_replaced_the_definition
     assert f"✓ Verified · {card['task']['title']}" in " ".join(capsys.readouterr().out.split())
 
 
-def test_a_request_upload_asks_first_and_stops_with_nobody_to_ask(saved: Path, monkeypatch, capsys):
+def test_a_request_upload_asks_nothing_and_needs_no_sign_in(saved: Path, monkeypatch, capsys):
     card = definition()
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
-    with FakeApi() as api:
+    with FakeApi(part_size=4096) as api:
         ask_for(api, card)
-        assert run("upload", "--request", RQ, "--api-url", api.url, *source(saved)) == 1
-        assert api.init_calls == 0
-        assert f"pittari upload --request {RQ} --yes" in capsys.readouterr().err
+        api.verification = {"status": "done", "tasks": [{"id": card["id"], "verified": True}], "criteria": [True, True, True]}
+        # It goes to the task's owner, whoever sends it.
+        assert run("upload", "--request", RQ, "--api-url", api.url, *source(saved)) == 0
+        assert api.init_calls == 1 and api.sign_ins == 0 and api.upload_auth == [None]
+        assert "Sign in to upload" not in capsys.readouterr().err
         assert run("upload", "--request", "rq_gone", "--yes", "--api-url", api.url, *source(saved)) == 1
-        assert api.init_calls == 0 and "Request not found." in capsys.readouterr().err
+        assert api.init_calls == 1 and "Request not found." in capsys.readouterr().err
         assert run("upload", "--request", RQ, "--task", card["id"], "--yes", "--api-url", api.url, *source(saved)) == 2
     assert not list(config.load().out.glob("*.pittari.tar.zst"))
 
@@ -421,16 +423,16 @@ def test_a_plain_upload_shows_pittaris_result_only_if_there_is_one_and_never_wai
         capsys.readouterr()
         assert run("upload", "--yes", "--api-url", api.url, *source(saved)) == 0
         shown = capsys.readouterr()
-        assert "Verified" not in shown.out + shown.err and "https://app.example.test/claim/clm_1" in shown.out
-        assert api.status_calls == 1  # one look, after the link
+        assert "Verified" not in shown.out + shown.err and "claim/" not in shown.out + shown.err
+        assert api.status_calls == 1  # one look, once it has gone
 
         api.verification = {"status": "done", "tasks": [{"id": card["id"], "verified": True}]}
         assert run("upload", "--yes", "--fresh", "--api-url", api.url, *source(saved)) == 0
         assert f"✓ Verified · {card['task']['title']}" in " ".join(capsys.readouterr().out.split())
 
         assert run("upload", "--yes", "--fresh", "--json", "--api-url", api.url, *source(saved)) == 0
-        out = json.loads(capsys.readouterr().out)
-        assert out["verification"]["tasks"][0]["verified"] is True and "uploadToken" not in out and out["claimUrl"].endswith("/claim/clm_1")
+        [out] = json.loads(capsys.readouterr().out)["uploads"]
+        assert out["verification"]["tasks"][0]["verified"] is True and not {"uploadToken", "claimUrl", "claimToken"} & set(out)
 
 
 def test_the_upload_token_isnt_left_on_disk_once_the_upload_is_done(saved: Path):

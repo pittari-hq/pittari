@@ -85,6 +85,8 @@ class TraceBundleWriter:
             "tool_runs.parquet": _Table(self._tmp / "tool_runs.parquet", schema.TOOL_RUN_SCHEMA),
         }
         self._pending_chars = 0
+        self._closed = False
+        self._parts = 0
 
     def write(self, session: dict, turns: list[dict], steps: list[dict], runs: list[dict]) -> None:
         self._tables["sessions.parquet"].add([session])
@@ -124,11 +126,43 @@ class TraceBundleWriter:
         finally:
             shutil.rmtree(self._tmp, ignore_errors=True)
 
+    def part(
+        self,
+        result: CollectionResult,
+        output_path: Path,
+        keep: set[tuple[str, str]],
+        on_file: Callable[[int], None] | None = None,
+        extra: dict[str, Path] | None = None,
+        manifest_extra: dict | None = None,
+    ) -> BundleArtifact:
+        """Write a bundle holding only the sessions in `keep`, and leave the rest for another part.
+
+        What was read once can go as several bundles. Call `abort` after the last one.
+        """
+        self._close()
+        self._parts += 1
+        work = self._tmp / f"part-{self._parts}"
+        work.mkdir()
+        try:
+            paths, rows = {}, {}
+            for name, t in self._tables.items():
+                paths[name] = work / name
+                rows[name] = _keep_sessions(t.path, t.schema, keep, paths[name])
+            return self._build(result, output_path, paths, rows, work, on_file, extra or {}, manifest_extra or {})
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _close(self) -> None:
+        if not self._closed:
+            for t in self._tables.values():
+                t.close()
+            self._closed = True
+
     def _clean_files(
-        self, result: CollectionResult, on_file: Callable[[int], None] | None
+        self, result: CollectionResult, on_file: Callable[[int], None] | None, work: Path
     ) -> tuple[list[dict], list[Path], int]:
         """Clean the projects' working files. Returns their rows, where each was written, and how many were left out."""
-        folder = self._tmp / "files"
+        folder = work / "files"
         folder.mkdir()
         listed = [(p["id"], f) for p in result.projects for f in p.get("files") or []]
         jobs = [(f, folder / str(i)) for i, (_, f) in enumerate(listed)]
@@ -161,20 +195,36 @@ class TraceBundleWriter:
         extra: dict[str, Path],
         manifest_extra: dict,
     ) -> BundleArtifact:
+        self._close()
         for t in self._tables.values():
-            t.close()
             if keep is not None:
                 t.rows = _keep_sessions(t.path, t.schema, keep)
-        repos_path = self._tmp / "repos.parquet"
+        paths = {name: t.path for name, t in self._tables.items()}
+        rows = {name: t.rows for name, t in self._tables.items()}
+        return self._build(result, output_path, paths, rows, self._tmp, on_file, extra, manifest_extra)
+
+    def _build(
+        self,
+        result: CollectionResult,
+        output_path: Path,
+        tables: dict[str, Path],
+        table_rows: dict[str, int],
+        work: Path,
+        on_file: Callable[[int], None] | None,
+        extra: dict[str, Path],
+        manifest_extra: dict,
+    ) -> BundleArtifact:
+        """Pack these session tables, with the result's repos and working files, into one bundle. `work` holds what is written on the way."""
+        repos_path = work / "repos.parquet"
         pq.write_table(pa.Table.from_pylist(result.repos, schema=schema.REPO_SCHEMA), repos_path, compression="zstd")
 
-        file_rows, file_paths, left_out = self._clean_files(result, on_file)
-        files_path = self._tmp / "files.parquet"
+        file_rows, file_paths, left_out = self._clean_files(result, on_file, work)
+        files_path = work / "files.parquet"
         pq.write_table(pa.Table.from_pylist(file_rows, schema=schema.FILE_SCHEMA), files_path, compression="zstd")
 
-        files = {name: t.path for name, t in self._tables.items()}
+        files = dict(tables)
         files |= {"repos.parquet": repos_path, "files.parquet": files_path}
-        rows = {name: t.rows for name, t in self._tables.items()}
+        rows = dict(table_rows)
         rows |= {"repos.parquet": len(result.repos), "files.parquet": len(file_rows)}
         checksums = {
             name: {"sha256": sha256_file(p), "sizeBytes": p.stat().st_size, "rows": rows[name]}
@@ -185,7 +235,7 @@ class TraceBundleWriter:
 
         manifest = build_manifest(result, file_rows) | manifest_extra
         manifest["files"] = checksums
-        manifest_path = self._tmp / "manifest.json"
+        manifest_path = work / "manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -212,10 +262,10 @@ class TraceBundleWriter:
         )
 
 
-def _keep_sessions(path: Path, sch: pa.Schema, keep: set[tuple[str, str]]) -> int:
-    """Rewrite one table with only the rows of the sessions in `keep`. Returns the rows left."""
+def _keep_sessions(path: Path, sch: pa.Schema, keep: set[tuple[str, str]], to: Path | None = None) -> int:
+    """Rewrite one table with only the rows of the sessions in `keep`, or write them to `to` and leave the table alone. Returns the rows kept."""
     wanted = pa.array([f"{agent}\x1f{sid}" for agent, sid in keep], pa.string())
-    out = path.with_suffix(".kept")
+    out = to or path.with_suffix(".kept")
     rows = 0
     source = pq.ParquetFile(path)
     try:
@@ -227,7 +277,8 @@ def _keep_sessions(path: Path, sch: pa.Schema, keep: set[tuple[str, str]]) -> in
                 writer.write_table(table)
     finally:
         source.close()
-    os.replace(out, path)
+    if to is None:
+        os.replace(out, path)
     return rows
 
 

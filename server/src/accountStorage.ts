@@ -8,7 +8,8 @@ import {
   UpdateCommand,
   type UpdateCommandInput,
 } from "@aws-sdk/lib-dynamodb";
-import type { AccountStorage, UserRecord } from "./accounts.ts";
+import type { AccountStorage, Session, UserRecord } from "./accounts.ts";
+import type { CliSignIn } from "./cliSignIn.ts";
 import type { GoogleTrip } from "./google.ts";
 import { hash } from "./http.ts";
 import type { UploadRecord } from "./uploads.ts";
@@ -25,6 +26,8 @@ const tripKey = (stateHash: string) => `trip#${stateHash}`;
 export const claimKey = (claimTokenHash: string) => `claim#${claimTokenHash}`;
 const confirmationKey = (tokenHash: string) => `emailconfirm#${tokenHash}`;
 const queueKey = (queue: string) => `queue#${queue}`;
+const cliSignInKey = (codeHash: string) => `clisignin#${codeHash}`;
+const cliTokenKey = (tokenHash: string) => `clitoken#${tokenHash}`;
 
 /** True when the write was refused by one of its own conditions, and not by a fault. */
 function refused(err: unknown): boolean {
@@ -75,6 +78,33 @@ export function accountStorage(options: { table: string; dynamo?: DynamoDBClient
   const pointTo = (id: string, userId: string) => ({
     Put: { TableName, Item: { id, userId }, ConditionExpression: "attribute_not_exists(userId)" },
   });
+
+  // A web session and a CLI's token are the same fields under different ids, so one is never read as the other.
+  async function saveToken(id: string, { userId, version, expiresAt }: Session): Promise<void> {
+    await db.send(new PutCommand({ TableName, Item: { id, userId, version, expiresAt: seconds(expiresAt) } }));
+  }
+
+  async function getToken(id: string): Promise<Session | null> {
+    const item = await get<{ userId: string; version: number; expiresAt: number }>(id);
+    return item && { userId: item.userId, version: item.version, expiresAt: new Date(item.expiresAt * 1000) };
+  }
+
+  async function endToken(id: string, now: Date): Promise<void> {
+    try {
+      // The server has no permission to delete, so it ends the token and DynamoDB clears it away.
+      await db.send(
+        new UpdateCommand({
+          TableName,
+          Key: { id },
+          UpdateExpression: "SET expiresAt = :now",
+          ConditionExpression: "attribute_exists(id)",
+          ExpressionAttributeValues: { ":now": seconds(now) },
+        }),
+      );
+    } catch (err) {
+      if (!refused(err)) throw err;
+    }
+  }
 
   return {
     async allow(key, { tries, windowMs }, now) {
@@ -210,36 +240,9 @@ export function accountStorage(options: { table: string; dynamo?: DynamoDBClient
         ExpressionAttributeValues: { ":accepted": acceptance },
       }),
 
-    async saveSession(tokenHash, { userId, version, expiresAt }) {
-      await db.send(
-        new PutCommand({
-          TableName,
-          Item: { id: sessionKey(tokenHash), userId, version, expiresAt: seconds(expiresAt) },
-        }),
-      );
-    },
-
-    async getSession(tokenHash) {
-      const item = await get<{ userId: string; version: number; expiresAt: number }>(sessionKey(tokenHash));
-      return item && { userId: item.userId, version: item.version, expiresAt: new Date(item.expiresAt * 1000) };
-    },
-
-    async endSession(tokenHash, now) {
-      try {
-        // The server has no permission to delete, so it ends the session and DynamoDB clears it away.
-        await db.send(
-          new UpdateCommand({
-            TableName,
-            Key: { id: sessionKey(tokenHash) },
-            UpdateExpression: "SET expiresAt = :now",
-            ConditionExpression: "attribute_exists(id)",
-            ExpressionAttributeValues: { ":now": seconds(now) },
-          }),
-        );
-      } catch (err) {
-        if (!refused(err)) throw err;
-      }
-    },
+    saveSession: (tokenHash, session) => saveToken(sessionKey(tokenHash), session),
+    getSession: (tokenHash) => getToken(sessionKey(tokenHash)),
+    endSession: (tokenHash, now) => endToken(sessionKey(tokenHash), now),
 
     async saveGoogleTrip(stateHash, trip, expiresAt) {
       await db.send(
@@ -405,5 +408,59 @@ export function accountStorage(options: { table: string; dynamo?: DynamoDBClient
       const item = await get<{ ids?: Set<string> }>(queueKey(queue));
       return [...(item?.ids ?? [])].sort();
     },
+
+    async saveCliSignIn(codeHash, secretHash, expiresAt) {
+      await db.send(
+        new PutCommand({ TableName, Item: { id: cliSignInKey(codeHash), secretHash, expiresAt: seconds(expiresAt) } }),
+      );
+    },
+
+    async getCliSignIn(codeHash, now) {
+      const item = await get<CliSignIn & { expiresAt: number }>(cliSignInKey(codeHash));
+      if (!item || item.expiresAt <= seconds(now)) return null;
+      return { secretHash: item.secretHash, userId: item.userId, used: item.used };
+    },
+
+    async approveCliSignIn(codeHash, userId, now) {
+      try {
+        await db.send(
+          new UpdateCommand({
+            TableName,
+            Key: { id: cliSignInKey(codeHash) },
+            UpdateExpression: "SET userId = :user",
+            ConditionExpression:
+              "attribute_exists(id) AND expiresAt > :now AND (attribute_not_exists(userId) OR userId = :user)",
+            ExpressionAttributeValues: { ":user": userId, ":now": seconds(now) },
+          }),
+        );
+        return true;
+      } catch (err) {
+        if (refused(err)) return false;
+        throw err;
+      }
+    },
+
+    async takeCliSignIn(codeHash, now) {
+      try {
+        const { Attributes } = await db.send(
+          new UpdateCommand({
+            TableName,
+            Key: { id: cliSignInKey(codeHash) },
+            UpdateExpression: "SET used = :yes",
+            ConditionExpression: "attribute_exists(userId) AND attribute_not_exists(used) AND expiresAt > :now",
+            ExpressionAttributeValues: { ":yes": true, ":now": seconds(now) },
+            ReturnValues: "ALL_NEW",
+          }),
+        );
+        return (Attributes as { userId: string }).userId;
+      } catch (err) {
+        if (refused(err)) return null;
+        throw err;
+      }
+    },
+
+    saveCliToken: (tokenHash, session) => saveToken(cliTokenKey(tokenHash), session),
+    getCliToken: (tokenHash) => getToken(cliTokenKey(tokenHash)),
+    endCliToken: (tokenHash, now) => endToken(cliTokenKey(tokenHash), now),
   };
 }

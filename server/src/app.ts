@@ -3,9 +3,10 @@
  * between them. AWS runs it from `lambda.ts` and a laptop from `local/main.ts`; only where things
  * are kept and how the outside world is reached differ.
  */
-import { type AccountStorage, createAccountApi } from "./accounts.ts";
+import { type AccountStorage, createAccountApi, giveUpload } from "./accounts.ts";
 import { createAdminApi } from "./admin.ts";
 import { type CardStorage, createCardApi } from "./cards.ts";
+import { createCliSignIn } from "./cliSignIn.ts";
 import { createDeletion } from "./deletion.ts";
 import type { Mailer } from "./email.ts";
 import type { Google } from "./google.ts";
@@ -55,22 +56,37 @@ export function createApp(options: AppOptions) {
     ...shared,
   });
 
-  const accountApi = createAccountApi({
+  /** What giving an upload to an account takes, from a claim link or from a signed-in CLI. */
+  const owning = {
     storage: accounts,
+    retireUpload: (upload: UploadRecord, replacedBy: string, at: Date) => uploads.retire(upload, replacedBy, at),
+    verify: (upload: UploadRecord) => verification.start(upload),
+    ...shared,
+  };
+
+  const accountApi = createAccountApi({
+    ...owning,
     google: options.google,
-    retireUpload: (upload, replacedBy, at) => uploads.retire(upload, replacedBy, at),
-    verify: (upload) => verification.start(upload),
     mailer,
     webUrl,
     passwordCost: options.passwordCost,
-    ...shared,
   });
 
-  /** An upload sent for a request belongs to the task's owner straight away, with no claim link to open. */
+  const cli = createCliSignIn({ storage: accounts, webUrl, ...shared });
+
+  /**
+   * An upload has its owner as soon as it is whole, with no claim link to open, when it was sent for a
+   * request or by a signed-in CLI. One sent for a request belongs to the task's owner, whoever sent it.
+   */
   async function completed(upload: UploadRecord): Promise<void> {
     const request = upload.requestId ? await requests.get(upload.requestId) : null;
-    if (!request || !(await accounts.claim(upload.id, request.ownerId))) return;
-    await verification.start({ ...upload, ownerId: request.ownerId });
+    if (request) {
+      if (await accounts.claim(upload.id, request.ownerId)) await verification.start({ ...upload, ownerId: request.ownerId });
+      return;
+    }
+    // Looked up again: the account may have been deleted while the bundle was on its way.
+    const sender = upload.senderId ? await accounts.getUser(upload.senderId) : null;
+    if (sender) await giveUpload(owning, upload, sender);
   }
 
   const uploadApi = createUploadApi({
@@ -81,6 +97,7 @@ export function createApp(options: AppOptions) {
       const request = await requests.get(requestId);
       return request?.confirmedAt && !request.declinedAt ? request.cardId : null;
     },
+    sender: async (token) => (await cli.account(token))?.id ?? null,
     completed,
     ...shared,
   });
@@ -103,6 +120,7 @@ export function createApp(options: AppOptions) {
   function apiFor({ method, path }: ApiRequest) {
     if (/^\/(health$|v1\/uploads(\/|$))/.test(path)) return uploadApi;
     if (/^\/v1\/admin\//.test(path)) return adminApi;
+    if (/^\/v1\/cli\//.test(path)) return cli.api;
     if (path === "/v1/account/deletion-requests" || (path === "/v1/account" && method === "DELETE")) return deletion.api;
     const aboutRequests =
       /^\/v1\/(requests|stripe)\//.test(path) ||

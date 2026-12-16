@@ -20,6 +20,18 @@ pittari quote --review none --no-upload
 
 Supported tools: Claude Code, Claude Cowork, Codex, Cursor, GitHub Copilot, Cline, Roo Code, Kilo Code, Continue, Gemini CLI, Qwen Code, Antigravity, OpenCode, Crush, Zed, Warp, Goose, Amp, Factory Droid, Pi, Kimi CLI, Amazon Q Developer CLI, Kiro CLI, OpenHands, Grok, Aider and Windsurf.
 
+## Uploading for verification
+
+```bash
+pittari upload
+```
+
+If this computer isn't signed in, the CLI shows a link and a short code. Open the link, sign in or create an account, check the page shows the same code, and press Allow. The CLI stays signed in for 90 days.
+
+It then sends the tasks from your last quote, one repo at a time, without asking again: the sessions, the git history up to where each task ended, uncommitted changes and pull requests. Before the upload, the CLI replaces the secrets it recognizes with `[REDACTED_SECRET]` on your computer. It can miss some. For the git history it rewrites a copy; your own repo isn't changed.
+
+The CLI skips tasks you've already uploaded. `--fresh` uploads everything again. `pittari logout` signs out.
+
 ## When a buyer sends a request
 
 A buyer's request has their criteria and an offer. Its email gives you the request's id.

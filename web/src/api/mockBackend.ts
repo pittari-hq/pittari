@@ -46,6 +46,7 @@ const DEMO_GOOGLE_CODE = "demo";
 export const DEMO_GOOGLE_EMAIL = "demo@example.com";
 
 const CLAIM_TOKEN = /^ccl_[A-Za-z0-9_-]{6,64}$/;
+const CLI_CODE = /^cli_[\w-]{6,64}$/;
 /** How long a claim link waits for an account. The server uses the same 7 days. */
 export const CLAIM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const EXPIRED_LINK = "This link has expired.";
@@ -919,6 +920,12 @@ export class MockBackend implements PittariApi {
     entry.user.emailConfirmed = true;
     delete state.emailTokens[token];
     this.saveState(state);
+  }
+
+  /** The demo has no CLI waiting, so any link that could be one works. */
+  async approveCliSignIn(code: string): Promise<{ name: string } | null> {
+    const user = this.me(this.loadState());
+    return CLI_CODE.test(code) ? { name: shownAs(user) } : null;
   }
 
   async sendEmailConfirmation(): Promise<User> {

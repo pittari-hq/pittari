@@ -54,6 +54,8 @@ export interface UploadRecord {
   replacedAt?: string;
   /** The buyer's request this upload answers. Its task's owner then gets the upload with no claim link. */
   requestId?: string;
+  /** The account whose signed-in CLI sent it. It gets the upload once it is whole, with no claim link. */
+  senderId?: string;
   verification?: Verification;
 }
 
@@ -103,6 +105,8 @@ export interface UploadOptions {
   maxUploadBytes: number;
   /** The task a request is for, or null when there is no such request to answer. */
   requestTask?: (requestId: string) => Promise<string | null>;
+  /** The account a signed-in CLI's token is for, or null when the token isn't one that works. */
+  sender?: (token: string) => Promise<string | null>;
   /** Runs once an upload is whole. A failure here never fails the upload. */
   completed?: (record: UploadRecord) => Promise<void>;
   log?: Log;
@@ -210,6 +214,14 @@ export function createUploadApi(options: UploadOptions) {
   const now = options.now ?? (() => new Date());
 
   async function start(req: ApiRequest): Promise<Reply> {
+    // A CLI that isn't signed in sends no header at all. One that sends anything has to be signed in,
+    // so it never takes an upload for its account's when it isn't.
+    let senderId: string | null = null;
+    if (req.authorization) {
+      const token = bearer(req);
+      senderId = token && options.sender ? await options.sender(token) : null;
+      if (!senderId) throw new ApiError(401, "Sign in again.");
+    }
     const { bundleSha256, sizeBytes, cliVersion, manifest, requestId } = parseBody(req.body);
     if (typeof bundleSha256 !== "string" || !/^[0-9a-f]{64}$/.test(bundleSha256)) {
       throw new ApiError(400, "bundleSha256 must be a SHA-256 in lowercase hex.");
@@ -269,6 +281,7 @@ export function createUploadApi(options: UploadOptions) {
       createdAt: at.toISOString(),
       summary,
       ...(typeof requestId === "string" && { requestId }),
+      ...(senderId && { senderId }),
     };
     await storage.saveManifest(id, manifest);
     await storage.createRecord(record);

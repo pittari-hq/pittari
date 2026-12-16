@@ -39,7 +39,9 @@ For a session that ran in a git checkout, [`cli/src/pittari/gitdata.py`](../cli/
 - **Where the task started and ended.** `baseCommit` is the commit the checkout was on when the session started, and `endCommit` the one it was on 10 minutes after its last message. Both come from git's reflog, which keeps where `HEAD` pointed and when: by default for 90 days, or 30 for commits no branch holds anymore. Older sessions use the newest commit on the current branch made by then. The task's commits are `baseCommit..endCommit`, up to 500.
 - **The history.** `history.bundle` is a [git bundle](https://git-scm.com/docs/git-bundle) holding every commit reachable from each task's `endCommit`, with the ref `refs/tasks/<task id>` pointing at it. Branches merged into that history come with it; other branches and later commits stay out. `git clone history.bundle` checks out the first task's `endCommit`, and `git fetch history.bundle 'refs/tasks/*:refs/tasks/*'` gets the rest. The bundle is made in a throwaway repo that borrows the checkout's objects, so the person's own repo is never changed.
 - **Uncommitted changes.** When the checkout is still on the task's `endCommit`, `changes.patch` holds `git diff HEAD` and the files git doesn't track or ignore, as one patch, with secrets removed. Binary files and files over 1 MB show only that they changed. When the checkout has moved on, uncommitted changes can't be told apart from later work, so they stay out.
-- **Secrets in the history.** Taking a secret out of git history means rewriting the commits that hold it and every commit after them, so the history goes as it is. Before asking, the CLI reads every version of every file up to 1 MB (256 MB in all) with the same rules as sessions and names the files with a secret. `secretsInHistory` counts them, and `historyFullyChecked` is false when the history was too large to read all of.
+- **Secrets in the history.** The CLI takes them out before the history is packed. It copies the history into a throwaway repo and, on the way, reads every version of every text file up to 1 MB and every commit message with the same rules as sessions, replacing each secret with `[REDACTED_SECRET]`. Binary files and larger files go through as they are. A commit that held a secret, and every commit after it, has a different id in the bundle than in the person's repo: `baseCommit` and `endCommit` are the ids in the bundle, and `sourceBaseCommit` and `sourceEndCommit` are the same two commits as the person's repo and GitHub name them, present only when they differ. Pull requests name commits as GitHub has them. `secretsRemovedFromHistory` counts what was replaced. A history with nothing to remove is sent with its ids unchanged. If the copy can't be made and the history holds a secret, or it has more than 1 GB of text to read, the history stays behind: `history` is null and `historyLeftOut` says why (`secrets` or `large`). The person's own repo is never changed.
+
+**One upload per repo.** `pittari upload` sends each repo's task definitions as a bundle of their own, with that repo's history once, as soon as it is packed. A task with no repo goes alone. The files are named `upload-<repo fingerprint or task id>.pittari.tar.zst`.
 
 **For a buyer's request.** `pittari upload --request rq_…` sends one task, the one the buyer asked for, and its code as it is now: `endCommit` is the commit the checkout is on, so work done after the session to meet the buyer's criteria is included, and uncommitted changes go in `changes.patch`. The manifest's `request` holds the request's id, and the file is named `request-<id>.pittari.tar.zst`.
 
@@ -93,8 +95,8 @@ On top of the counts below, an upload's manifest lists its tasks and their code:
       "history": "code/a91f40c7e8d21b93/history.bundle",
       "changes": null,
       "changedFiles": 0,
-      "secretsInHistory": 0,
-      "historyFullyChecked": true
+      "secretsRemovedFromHistory": 0,
+      "historyLeftOut": null
     }
   ],
   "pullRequestsChecked": true,

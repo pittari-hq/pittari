@@ -953,7 +953,7 @@ def test_the_whole_flow_can_be_tried_against_a_web_app_on_this_machine(sessions_
 def test_saving_a_bundle_to_disk_is_hidden_unless_asked_for(monkeypatch):
     monkeypatch.delenv("PITTARI_VERIFY")
     names = set(cli.build_parser()._subparsers._group_actions[0].choices)
-    assert names == {"quote", "continue", "check", "upload", "scan", "inspect", "link", "doctor", "config"}
+    assert names == {"quote", "continue", "check", "upload", "logout", "scan", "inspect", "link", "doctor", "config"}
 
 
 def test_the_installed_agents_are_run_with_no_tools_and_nothing_saved(monkeypatch, tmp_path: Path):
@@ -1008,7 +1008,7 @@ def test_no_agent_reads_a_session_unless_named_or_agreed_to(sessions_file: Path,
     typed[:] = ["2"]
     assert cli.main(base) == 0
     said = " ".join(capsys.readouterr().err.split())
-    assert asked == [] and "1 Claude Code sends an outline to Anthropic" in said and "2 Built-in rules nothing leaves your computer" in said
+    assert asked == [] and "1 Claude Code uses your Anthropic account's default settings" in said and "2 Built-in rules faster, but less accurate" in said
 
     # Answers that aren't a choice are asked again, and are never a yes.
     typed[:] = ["y", "7", ""]
@@ -1039,10 +1039,47 @@ def test_every_agent_found_is_listed_in_order_and_the_person_picks(sessions_file
     base = ["quote", "--no-upload", "--tool", "generic", "--import-format", "generic", "--import-file", str(sessions_file)]
     assert cli.main(base) == 0
     said = " ".join(capsys.readouterr().err.split())
-    assert "1 OpenAI Codex CLI sends an outline to OpenAI 2 Gemini CLI sends an outline to Google 3 Built-in rules" in said
+    assert "1 OpenAI Codex CLI uses your OpenAI account's default settings 2 Gemini CLI uses your Google account's default settings 3 Built-in rules" in said
     assert set(asked) == {"gemini-cli"} and len(questions) == 1
 
     # With no agent at all there is nothing to ask: built-in rules, on this computer.
     monkeypatch.setattr(review.shutil, "which", lambda name: None)
     assert cli.main(base) == 0
     assert len(questions) == 1 and set(asked) == {"gemini-cli"}
+
+
+def test_the_lines_shown_while_waiting_are_typed_out_one_at_a_time():
+    now = [0.0]
+    tips = cli.Tips(["No data is sent to Pittari.", "Scoring is done by your own coding agent."], clock=lambda: now[0])
+    seen = []
+    for at in (0.3, 2.0, 4.9, 5.3, 7.0, 10.5):
+        now[0] = at
+        seen.append(tips.__rich__().plain.strip())
+    assert seen[0] == "No data is sen▍"  # being typed
+    assert seen[1] == seen[2] == "No data is sent to Pittari."
+    assert seen[3].endswith("▍") and "Scoring".startswith(seen[3][:3])
+    assert seen[4] == "Scoring is done by your own coding agent."
+    assert seen[5].startswith("No data")  # and round again
+    assert cli.Tips([]).__rich__().plain == ""
+
+
+def test_a_quote_only_says_what_is_true_of_it_while_it_runs(sessions_file: Path, monkeypatch, capsys):
+    shown: list[list[str]] = []
+    real = cli.Tips
+    monkeypatch.setattr(cli, "Tips", lambda lines: shown.append(lines) or real(lines))
+    monkeypatch.setattr(review.shutil, "which", lambda name: "/bin/claude" if name == "claude" else None)
+    monkeypatch.setitem(review.REVIEWERS, "claude-code", ("claude", lambda prompt, cwd: "{}"))
+    base = ["quote", "--no-upload", "--tool", "generic", "--import-format", "generic", "--import-file", str(sessions_file)]
+    # Built-in rules and the rubric that came with the CLI: one line.
+    assert cli.main([*base, "--review", "none"]) == 0
+    assert shown.pop() == ["No data is sent to Pittari."]
+    # An agent, and the rubric from pittari.com: all three.
+    with FakeApi() as api:
+        api.rubric = json.loads((Path(rubric.__file__).parent / "rubric.json").read_text(encoding="utf-8"))
+        assert cli.main([*base, "--review", "claude-code", "--api-url", api.url]) == 0
+    assert shown.pop() == [
+        "No data is sent to Pittari.",
+        "Quotes are based on rubrics and bounties fetched from pittari.com.",
+        "Scoring is done by your own coding agent.",
+    ]
+    capsys.readouterr()

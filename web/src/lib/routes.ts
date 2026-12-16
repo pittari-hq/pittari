@@ -19,6 +19,8 @@ export const profilePath = (profileId: string) => `/u/${profileId}`;
 export const requestPath = (token: string) => `/r/${token}`;
 /** Where the "confirm your email" link leads. */
 export const confirmEmailPath = (token: string) => `/confirm-email/${token}`;
+/** Where `pittari upload` sends someone to sign in. Opening it signed in signs the CLI in. */
+export const cliPath = (code: string) => `/cli/${code}`;
 /** What the founder does by hand. To anyone else it doesn't exist. */
 export const ADMIN_PATH = "/admin";
 

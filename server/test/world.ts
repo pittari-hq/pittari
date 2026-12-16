@@ -116,16 +116,20 @@ export function world(options: { payments?: boolean; admins?: string[] } = {}) {
     return { token, id };
   }
 
-  /** What the CLI does for `pittari upload --request`: one whole bundle holding the task. */
-  async function upload(requestId?: string, taskIds: string[] = [CARD.id]) {
+  /**
+   * What the CLI does for `pittari upload`, with `--request` when there is a `requestId`: one whole
+   * bundle holding the task. `cliToken` is what a signed-in CLI sends along.
+   */
+  async function upload(requestId?: string, taskIds: string[] = [CARD.id], cliToken?: string) {
     const sha = "a".repeat(64);
-    const started = await call("POST", "/v1/uploads", {
+    const body = {
       bundleSha256: sha,
       sizeBytes: 100,
       cliVersion: "0.3.0",
       manifest: { sessionCount: taskIds.length, tasks: taskIds.map((id) => ({ id, fingerprint: CARD.fingerprint })) },
       ...(requestId && { requestId }),
-    });
+    };
+    const started = await call("POST", "/v1/uploads", body, cliToken);
     if (started.status !== 201) return { started, uploadId: "", uploadToken: "" };
     const { uploadId, uploadToken } = started.body;
     uploads.parts.set(uploadId, [{ partNumber: 1, etag: '"e1"', sizeBytes: 100 }]);
@@ -165,6 +169,7 @@ export function world(options: { payments?: boolean; admins?: string[] } = {}) {
     app, call, signUp, give, ask, requested, upload, verified, findings, stripeSays, mailTo, pass,
     REQUEST, clock, lines, outbox, mail, jobs, checkouts,
     users: accounts.users, queues: accounts.queues, records: accounts.uploads,
-    cards: cards.cards, requests: requests.requests, old: requests.old, retired: uploads.retired,
+    cards: cards.cards, requests: requests.requests, old: requests.old, retired: uploads.retired, parts: uploads.parts,
+    cliSignIns: accounts.cliSignIns, cliTokens: accounts.cliTokens,
   };
 }

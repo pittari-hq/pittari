@@ -6,6 +6,7 @@
  * docs/AWS_INTEGRATION.md.
  */
 import { POLICY_VERSIONS } from "../../web/src/legal/policies.ts";
+import type { CliSignIn } from "./cliSignIn.ts";
 import { compose, letters, type Mailer } from "./email.ts";
 import type { Google, GoogleIdentity, GoogleTrip } from "./google.ts";
 import {
@@ -143,6 +144,17 @@ export interface AccountStorage {
   queueAdd(queue: Queue, id: string): Promise<void>;
   queueRemove(queue: Queue, id: string): Promise<void>;
   queueList(queue: Queue): Promise<string[]>;
+  saveCliSignIn(codeHash: string, secretHash: string, expiresAt: Date): Promise<void>;
+  /** Null once it has expired. */
+  getCliSignIn(codeHash: string, now: Date): Promise<CliSignIn | null>;
+  /** False when another account approved it first, or it has expired. */
+  approveCliSignIn(codeHash: string, userId: string, now: Date): Promise<boolean>;
+  /** Works once for each approved sign-in. The account that approved it, or null. */
+  takeCliSignIn(codeHash: string, now: Date): Promise<string | null>;
+  /** A CLI's token is kept apart from the web app's sessions, so neither ever works as the other. */
+  saveCliToken(tokenHash: string, session: Session): Promise<void>;
+  getCliToken(tokenHash: string): Promise<Session | null>;
+  endCliToken(tokenHash: string, now: Date): Promise<void>;
 }
 
 export interface AccountOptions {
@@ -188,6 +200,48 @@ export function newestUploads(uploads: UploadRecord[]): {
     for (const t of mine) holder.set(t.id, upload.id);
   }
   return { kept, replaced };
+}
+
+/** An account's uploads, leaving out any a newer one replaced. `more` are ids it was only just given. */
+async function ownedBy(
+  storage: Pick<AccountStorage, "getUploads">,
+  user: UserRecord,
+  more: string[] = [],
+): Promise<UploadRecord[]> {
+  const uploads = await storage.getUploads([...new Set([...(user.uploads ?? []), ...more])]);
+  return uploads.filter((u) => u.ownerId === user.id && !u.replacedAt);
+}
+
+/**
+ * Gives an upload to an account, from a claim link or from a signed-in CLI. Pittari then checks it,
+ * and older uploads whose task definitions all came again are deleted; a failure there only delays
+ * that. Returns the account's uploads, or null when another account has this one.
+ */
+export async function giveUpload(
+  options: Pick<AccountOptions, "storage" | "retireUpload" | "verify" | "log" | "now">,
+  upload: UploadRecord,
+  user: UserRecord,
+): Promise<UploadRecord[] | null> {
+  const { storage } = options;
+  const log = options.log ?? (() => {});
+  if (!(await storage.claim(upload.id, user.id))) return null;
+  if (!upload.ownerId) {
+    log({ event: "upload.claimed", uploadId: upload.id, userId: user.id });
+    await options.verify?.({ ...upload, ownerId: user.id });
+  }
+  const mine = await ownedBy(storage, user, [upload.id]);
+  const { replaced } = newestUploads(mine);
+  for (const old of mine) {
+    const by = replaced.get(old.id);
+    if (!by || !options.retireUpload) continue;
+    try {
+      await options.retireUpload(old, by, (options.now ?? (() => new Date()))());
+      log({ event: "upload.replaced", uploadId: old.id, replacedBy: by });
+    } catch (err) {
+      log({ event: "upload.replace_failed", uploadId: old.id, error: String(err) });
+    }
+  }
+  return mine;
 }
 
 /** Agreeing covers the versions that were shown. A newer one has to be agreed to again. */
@@ -499,42 +553,15 @@ export function createAccountApi(options: AccountOptions) {
   async function attach(req: ApiRequest, token: string): Promise<Reply> {
     const user = await currentUser(req);
     const upload = await claimed(token);
-    if (!(await storage.claim(upload.id, user.id))) {
-      throw new ApiError(409, "This upload already belongs to another account.");
-    }
-    if (!upload.ownerId) {
-      log({ event: "upload.claimed", uploadId: upload.id, userId: user.id });
-      await options.verify?.({ ...upload, ownerId: user.id });
-    }
-    const mine = await ownedBy(user, [upload.id]);
+    const mine = await giveUpload(options, upload, user);
+    if (!mine) throw new ApiError(409, "This upload already belongs to another account.");
     const { kept } = newestUploads(mine);
-    await retireReplaced(mine);
     return ok(toListing({ ...upload, ownerId: user.id }, token, kept.get(upload.id)));
-  }
-
-  async function ownedBy(user: UserRecord, more: string[] = []): Promise<UploadRecord[]> {
-    const uploads = await storage.getUploads([...new Set([...(user.uploads ?? []), ...more])]);
-    return uploads.filter((u) => u.ownerId === user.id && !u.replacedAt);
-  }
-
-  /** Older uploads whose task definitions all came again are deleted. A failure only delays that. */
-  async function retireReplaced(uploads: UploadRecord[]): Promise<void> {
-    const { replaced } = newestUploads(uploads);
-    for (const upload of uploads) {
-      const by = replaced.get(upload.id);
-      if (!by || !options.retireUpload) continue;
-      try {
-        await options.retireUpload(upload, by, now());
-        log({ event: "upload.replaced", uploadId: upload.id, replacedBy: by });
-      } catch (err) {
-        log({ event: "upload.replace_failed", uploadId: upload.id, error: String(err) });
-      }
-    }
   }
 
   /** The account's uploads as listings, leaving out any a newer upload replaced. */
   async function myListings(req: ApiRequest) {
-    const mine = await ownedBy(await currentUser(req));
+    const mine = await ownedBy(storage, await currentUser(req));
     const { kept, replaced } = newestUploads(mine);
     return mine.filter((u) => !replaced.has(u.id)).map((u) => toListing(u, "", kept.get(u.id)));
   }
