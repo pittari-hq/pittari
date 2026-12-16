@@ -19,15 +19,10 @@ import {
   TextButton,
   Title,
 } from "../components/ui";
-import {
-  HOW_IT_WORKS_PATH,
-  pathAfterAgreements,
-  SIGN_IN,
-  START_PATH,
-} from "../lib/routes";
+import { HOW_IT_WORKS_PATH, START_PATH, USERNAME_PATH } from "../lib/routes";
 
-type Key = PolicyDocument["id"] | "ownership";
-const ALL_KEYS: Key[] = [...POLICY_DOCUMENTS.map((d) => d.id), "ownership"];
+type Key = PolicyDocument["id"];
+const ALL_KEYS: Key[] = POLICY_DOCUMENTS.map((d) => d.id);
 
 /** The full text of one agreement, read without leaving the step. */
 function DocumentSheet({
@@ -114,10 +109,9 @@ export function AgreementsPage() {
         usageAgreementVersion: POLICY_VERSIONS.usageAgreement,
         privacyPolicyVersion: POLICY_VERSIONS.privacyPolicy,
         sellerLicensingVersion: POLICY_VERSIONS.sellerLicensing,
-        ownershipAttestation: true,
       });
       await refreshUser();
-      navigate(await pathAfterAgreements());
+      navigate("/");
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);
@@ -131,7 +125,8 @@ export function AgreementsPage() {
       </FlowShell>
     );
   }
-  if (!user) return <Navigate to={START_PATH} state={SIGN_IN} replace />;
+  if (!user) return <Navigate to={START_PATH} replace />;
+  if (!user.username) return <Navigate to={USERNAME_PATH} replace />;
   // How it works comes first, so nobody agrees before seeing what they agree to.
   if (!user.tutorialCompletedAt)
     return <Navigate to={HOW_IT_WORKS_PATH} replace />;
@@ -160,28 +155,15 @@ export function AgreementsPage() {
             </button>
           </Checkbox>
         ))}
-        <Checkbox
-          checked={accepted.has("ownership")}
-          onChange={(on) => toggle("ownership", on)}
-        >
-          I have permission to share these sessions and repos, and to license
-          tasks made from them
-        </Checkbox>
       </div>
 
-      <div className="mt-3 flex items-start justify-between gap-4">
-        <p className="text-[13px] text-mute">
-          Buyers see nothing until you list your tasks.
-        </p>
-        {!allAccepted && (
-          <TextButton
-            className="shrink-0"
-            onClick={() => setAccepted(new Set(ALL_KEYS))}
-          >
+      {!allAccepted && (
+        <div className="mt-3 text-right">
+          <TextButton onClick={() => setAccepted(new Set(ALL_KEYS))}>
             Select all
           </TextButton>
-        )}
-      </div>
+        </div>
+      )}
 
       <div className="mt-8 space-y-3">
         <ErrorText>{error}</ErrorText>

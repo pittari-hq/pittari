@@ -1,0 +1,25 @@
+{
+  "name": "pittari",
+  "version": "0.2.0",
+  "description": "Get a quote for what the work you've done with AI coding agents could be worth as RL tasks. Runs on your own computer.",
+  "homepage": "https://pittari.com",
+  "license": "MIT",
+  "bin": {
+    "pittari": "bin/pittari.js"
+  },
+  "files": [
+    "bin/pittari.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@pittari/cli-darwin-arm64": "0.2.0",
+    "@pittari/cli-darwin-x64": "0.2.0",
+    "@pittari/cli-linux-arm64": "0.2.0",
+    "@pittari/cli-linux-x64": "0.2.0",
+    "@pittari/cli-win32-x64": "0.2.0"
+  }
+}

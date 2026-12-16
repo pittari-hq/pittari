@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the server and puts it on AWS, or updates it. Needs the AWS CLI, signed in.
 #   ./deploy.sh
-#   ./deploy.sh ApiDomain=api.surrender.ai CertificateArn=arn:aws:acm:...
+#   ./deploy.sh ApiDomain=api.pittari.com CertificateArn=arn:aws:acm:...
 # Settings you don't pass keep their current value.
 set -eu
 cd "$(dirname "$0")"

@@ -1,85 +1,39 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { POLICY_VERSIONS } from "../../web/src/legal/policies.ts";
+import { Readable } from "node:stream";
+import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import {
-  type AccountStorage,
   createAccountApi,
   EMAIL_LIMIT,
   GOOGLE_TRIP_TTL_MS,
   NETWORK_LIMIT,
   SESSION_TTL_MS,
-  type Session,
+  USERNAME_CHECK_LIMIT,
   type UserRecord,
 } from "../src/accounts.ts";
-import { createGoogle, type GoogleTrip } from "../src/google.ts";
+import { accountStorage } from "../src/accountStorage.ts";
+import { createGoogle } from "../src/google.ts";
 import { hash } from "../src/http.ts";
 import { checkPassword, hashPassword } from "../src/passwords.ts";
 import type { UploadRecord } from "../src/uploads.ts";
+import { memory } from "./fake-accounts.ts";
 
 const PASSWORD = ["correct", "horse", "battery"].join(" ");
 const AGREED = {
   usageAgreementVersion: POLICY_VERSIONS.usageAgreement,
   privacyPolicyVersion: POLICY_VERSIONS.privacyPolicy,
   sellerLicensingVersion: POLICY_VERSIONS.sellerLicensing,
-  ownershipAttestation: true,
 };
 
-/** The DynamoDB table in memory. */
-function memory() {
-  const users = new Map<string, UserRecord>();
-  const sessions = new Map<string, Session>();
-  const trips = new Map<string, GoogleTrip & { expiresAt: Date }>();
-  const uploads = new Map<string, UploadRecord>();
-  const tries = new Map<string, number>();
-  const find = (match: (u: UserRecord) => boolean) => [...users.values()].find(match) ?? null;
-  const change = (id: string, over: Partial<UserRecord>) => {
-    const next = { ...users.get(id)!, ...over };
-    users.set(id, next);
-    return next;
-  };
-  const storage: AccountStorage = {
-    async allow(key, limit, now) {
-      const id = `${Math.floor(now.getTime() / limit.windowMs)} ${key}`;
-      tries.set(id, (tries.get(id) ?? 0) + 1);
-      return tries.get(id)! <= limit.tries;
-    },
-    async createUser(user) {
-      if (find((u) => u.email === user.email || (!!user.googleSub && u.googleSub === user.googleSub))) return false;
-      users.set(user.id, user);
-      return true;
-    },
-    getUser: async (id) => users.get(id) ?? null,
-    findByEmail: async (email) => find((u) => u.email === email),
-    findByGoogle: async (sub) => find((u) => u.googleSub === sub),
-    switchToGoogle: async (u, sub) =>
-      change(u.id, { googleSub: sub, passwordHash: undefined, sessionVersion: u.sessionVersion + 1 }),
-    completeTutorial: async (id, at) =>
-      change(id, { tutorialCompletedAt: users.get(id)!.tutorialCompletedAt ?? at.toISOString() }),
-    acceptPolicies: async (id, policiesAccepted) => change(id, { policiesAccepted }),
-    saveSession: async (key, session) => void sessions.set(key, session),
-    getSession: async (key) => sessions.get(key) ?? null,
-    async endSession(key, now) {
-      const session = sessions.get(key);
-      if (session) sessions.set(key, { ...session, expiresAt: now });
-    },
-    saveGoogleTrip: async (key, trip, expiresAt) => void trips.set(key, { ...trip, expiresAt }),
-    async takeGoogleTrip(key, now) {
-      const trip = trips.get(key);
-      trips.delete(key);
-      return trip && trip.expiresAt > now ? trip : null;
-    },
-    findClaim: async (key) => [...uploads.values()].find((u) => u.claimTokenHash === key) ?? null,
-    getUploads: async (ids) => ids.map((id) => uploads.get(id)!),
-    async claim(uploadId, userId) {
-      const upload = uploads.get(uploadId)!;
-      if (upload.ownerId && upload.ownerId !== userId) return false;
-      uploads.set(uploadId, { ...upload, ownerId: userId });
-      change(userId, { uploads: new Set([...(users.get(userId)!.uploads ?? []), uploadId]) });
-      return true;
-    },
-  };
-  return { storage, users, sessions, uploads };
-}
+/** A username that follows the rules, made from the email so each test account gets its own. */
+const usernameFor = (email: string) =>
+  email
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 20) || "someone";
 
 function setup(options: { google?: boolean } = {}) {
   const store = memory();
@@ -106,8 +60,10 @@ function setup(options: { google?: boolean } = {}) {
       return Response.json({ id_token: `h.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.s` });
     },
   });
+  const retired: Array<[string, string]> = [];
   const api = createAccountApi({
     storage: store.storage,
+    retireUpload: async (upload, by) => void retired.push([upload.id, by]),
     google: options.google === false ? null : google,
     now: () => clock.now,
     log: (line) => lines.push(line),
@@ -121,8 +77,8 @@ function setup(options: { google?: boolean } = {}) {
       authorization: token ? `Bearer ${token}` : undefined,
       ip,
     }) as Promise<{ status: number; body: any }>;
-  const register = (email = "sam@gmail.com", password: unknown = PASSWORD) =>
-    call("POST", "/v1/auth/register", { name: "", email, password });
+  const register = (email = "sam@gmail.com", password: unknown = PASSWORD, username: unknown = usernameFor(email)) =>
+    call("POST", "/v1/auth/register", { username, email, password });
   const login = (email = "sam@gmail.com", password = PASSWORD, ip?: string) =>
     call("POST", "/v1/auth/login", { email, password }, undefined, ip);
   const me = (token: string) => call("GET", "/v1/auth/me", undefined, token);
@@ -136,7 +92,7 @@ function setup(options: { google?: boolean } = {}) {
     const { state } = await leave();
     return call("POST", "/v1/auth/google", { code: "abc", state });
   }
-  function upload(n: number): string {
+  function upload(n: number, tasks?: string[]): string {
     const token = `clm_${"x".repeat(20)}${n}`;
     store.uploads.set(`upl_${n}`, {
       id: `upl_${n}`,
@@ -147,14 +103,36 @@ function setup(options: { google?: boolean } = {}) {
         sessionCount: 4,
         agents: ["codex"],
         projects: [
-          { id: "p1", name: "widgets", remote: "github.com/acme/widgets", onGitHub: true, sessionCount: 3, tokenCount: 70 },
+          {
+            id: "p1",
+            name: "widgets",
+            remote: "github.com/acme/widgets",
+            onGitHub: true,
+            sessionCount: 3,
+            tokenCount: 70,
+          },
           { id: "p2", name: "notes", remote: null, onGitHub: false, sessionCount: 1, tokenCount: 5 },
         ],
+        ...(tasks && { tasks: tasks.map((id) => ({ id, commitCount: 1, pullRequestCount: null, history: true })) }),
       },
     } as UploadRecord);
     return token;
   }
-  return { ...store, clock, lines, claims, sentToGoogle, call, register, login, me, leave, withGoogle, upload };
+  return {
+    ...store,
+    clock,
+    lines,
+    claims,
+    sentToGoogle,
+    retired,
+    call,
+    register,
+    login,
+    me,
+    leave,
+    withGoogle,
+    upload,
+  };
 }
 
 test("a password can be checked but not read back", async () => {
@@ -177,8 +155,10 @@ test("signs up, signs out and signs back in", async () => {
   assert.equal(status, 200);
   assert.deepEqual(body.user, {
     id: body.user.id,
+    profileId: body.user.profileId,
     email: "sam@gmail.com",
-    name: "sam",
+    name: "sam-gmail-com",
+    username: "sam-gmail-com",
     createdAt: "2026-12-10T12:00:00.000Z",
     policiesAccepted: null,
     tutorialCompletedAt: null,
@@ -192,6 +172,25 @@ test("signs up, signs out and signs back in", async () => {
   const again = await t.login("SAM@gmail.com");
   assert.equal(again.status, 200);
   assert.equal(again.body.user.id, body.user.id);
+});
+
+test("every account has a public profile id, and one from before profiles gets its own once", async () => {
+  const t = setup();
+  const { body } = await t.register();
+  assert.match(body.user.profileId, /^prf_[\w-]{22}$/);
+  assert.ok(!body.user.profileId.includes(body.user.id.slice(4)));
+
+  const user = t.users.get(body.user.id)!;
+  t.users.set(user.id, { ...user, profileId: undefined });
+  const given = (await t.me(body.accessToken)).body.profileId;
+  assert.match(given, /^prf_/);
+  assert.notEqual(given, body.user.profileId);
+  assert.equal((await t.me(body.accessToken)).body.profileId, given);
+  assert.equal((await t.login()).body.user.profileId, given);
+
+  // Signing in is enough to get one, too.
+  t.users.set(user.id, { ...user, profileId: undefined });
+  assert.match((await t.login()).body.user.profileId, /^prf_/);
 });
 
 test("keeps no password or token where the table could show it, and logs no email", async () => {
@@ -343,12 +342,17 @@ test("keeps the tutorial and agreements, and asks again when an agreement change
   t.clock.now = new Date(t.clock.now.getTime() + 60_000);
   assert.equal((await tutorial()).body.tutorialCompletedAt, first);
 
-  assert.equal((await accept({ ownershipAttestation: false })).status, 400);
+  // Nothing asks whether they have the right to share the work: the terms of use cover it.
   assert.equal((await accept({ sellerLicensingVersion: "2020-01-01" })).status, 409);
-  assert.equal((await accept()).body.policiesAccepted.acceptedAt, t.clock.now.toISOString());
+  const accepted = (await accept({ ownershipAttestation: true })).body.policiesAccepted;
+  assert.equal(accepted.acceptedAt, t.clock.now.toISOString());
+  assert.ok(!("ownershipAttestation" in accepted));
 
   const user = t.users.get(body.user.id)!;
-  t.users.set(user.id, { ...user, policiesAccepted: { ...user.policiesAccepted!, privacyPolicyVersion: "2020-01-01" } });
+  t.users.set(user.id, {
+    ...user,
+    policiesAccepted: { ...user.policiesAccepted!, privacyPolicyVersion: "2020-01-01" },
+  });
   assert.equal((await t.me(body.accessToken)).body.policiesAccepted, null);
 });
 
@@ -390,4 +394,195 @@ test("everything about an account needs its session", async () => {
   ]) {
     assert.equal((await t.call(method, path, method === "POST" ? AGREED : undefined)).status, 401, path);
   }
+});
+
+test("a username is 3 to 20 lowercase letters, digits and hyphens, and ignores case", async () => {
+  const t = setup();
+  let n = 0;
+  const withName = (username: unknown) => t.register(`u${n++}@x.com`, PASSWORD, username);
+  for (const username of ["ab", "x".repeat(21), "-sam", "sam lee", "sam_lee", "sam.lee", "sám", "", 7, null]) {
+    assert.equal((await withName(username)).status, 400, String(username));
+  }
+  // The name an account used to sign up with doesn't stand in for one.
+  const none = await t.call("POST", "/v1/auth/register", { name: "Sam Lee", email: "none@x.com", password: PASSWORD });
+  assert.equal(none.status, 400);
+  for (const username of ["sam", "9-lives", "a".repeat(20), "sam-lee-2"]) {
+    assert.equal((await withName(username)).body.user.username, username);
+  }
+  // Kept and compared in lowercase, so "Kim" and "kim" are one name.
+  assert.equal((await withName(" Kim ")).body.user.username, "kim");
+  const taken = await withName("KIM");
+  assert.equal(taken.status, 409);
+  assert.equal(taken.body.error, "That username is taken.");
+  assert.equal(t.users.size, 5);
+});
+
+test("says whether a username is free, to anyone", async () => {
+  const t = setup();
+  const free = async (username: string, ip?: string) =>
+    (await t.call("GET", `/v1/usernames/${encodeURIComponent(username)}`, undefined, undefined, ip)).body.available;
+  assert.equal(await free("sam"), true);
+  await t.register("sam@x.com", PASSWORD, "sam");
+  assert.equal(await free("sam"), false);
+  assert.equal(await free("SAM"), false);
+  assert.equal(await free("kim"), true);
+  // One nobody could have is never free.
+  for (const username of ["ab", "-sam", "sam lee", "x".repeat(21), "%E0%A4%A"])
+    assert.equal(await free(username), false);
+
+  for (let i = 0; i < USERNAME_CHECK_LIMIT.tries; i++) await free("kim", "198.51.100.9");
+  assert.equal((await t.call("GET", "/v1/usernames/kim", undefined, undefined, "198.51.100.9")).status, 429);
+  // Asking doesn't use up anyone's tries at signing in.
+  assert.equal((await t.login("sam@x.com", PASSWORD, "198.51.100.9")).status, 200);
+});
+
+test("two sign-ups can't both get one username", async () => {
+  const t = setup();
+  // Both pass the first look. The write decides.
+  t.storage.findByUsername = async () => null;
+  assert.equal((await t.register("sam@x.com", PASSWORD, "sam")).status, 200);
+  const second = await t.register("kim@x.com", PASSWORD, "sam");
+  assert.equal(second.status, 409);
+  assert.equal(second.body.error, "That username is taken.");
+  assert.equal(t.users.size, 1);
+});
+
+test("an account with no username picks one, once", async () => {
+  const t = setup();
+  await t.register("kim@x.com", PASSWORD, "kim");
+  // Google gives no username.
+  const { body } = await t.withGoogle();
+  assert.equal(body.user.username, null);
+  const choose = (username: unknown, token = body.accessToken) =>
+    t.call("POST", "/v1/account/username", { username }, token);
+
+  assert.equal((await choose("sam", "ses_wrong")).status, 401);
+  assert.equal((await choose("s")).status, 400);
+  assert.equal((await choose("Kim")).status, 409);
+  const chosen = await choose(" Sam ");
+  assert.equal(chosen.status, 200);
+  assert.equal(chosen.body.username, "sam");
+  assert.equal((await t.me(body.accessToken)).body.username, "sam");
+  // It can't be changed afterward.
+  const again = await choose("sammy");
+  assert.equal(again.status, 409);
+  assert.equal((await t.me(body.accessToken)).body.username, "sam");
+});
+
+/** The real storage code, talking to a DynamoDB that only writes down what it was sent. */
+function dynamo() {
+  const sent: { call: string; body: any }[] = [];
+  const state = { status: 200, reply: {} as object };
+  const client = new DynamoDBClient({
+    region: "us-west-2",
+    credentials: { accessKeyId: "test", secretAccessKey: "test" },
+    maxAttempts: 1,
+    requestHandler: {
+      async handle(request: { headers: Record<string, string>; body: Uint8Array }) {
+        sent.push({
+          call: request.headers["x-amz-target"].split(".")[1],
+          body: JSON.parse(new TextDecoder().decode(request.body)),
+        });
+        const body = Readable.from([Buffer.from(JSON.stringify(state.reply))]);
+        return {
+          response: { statusCode: state.status, headers: { "content-type": "application/x-amz-json-1.0" }, body },
+        };
+      },
+    } as never,
+  });
+  /** Makes the next transaction fail the way DynamoDB says a write's own condition refused it. */
+  const refuse = (...codes: string[]) => {
+    state.status = 400;
+    state.reply = {
+      __type: "com.amazonaws.dynamodb.v20120810#TransactionCanceledException",
+      CancellationReasons: codes.map((Code) => ({ Code })),
+    };
+  };
+  return { storage: accountStorage({ table: "records", dynamo: client }), sent, state, refuse };
+}
+
+const SAM: UserRecord = {
+  id: "usr_1",
+  profileId: "prf_1",
+  email: "sam@x.com",
+  name: "sam",
+  username: "sam",
+  createdAt: "2026-12-14T12:00:00.000Z",
+  sessionVersion: 1,
+};
+
+test("in DynamoDB, an account and its username are written in one step", async () => {
+  const t = dynamo();
+  assert.equal(await t.storage.createUser(SAM), "created");
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.sent[0].call, "TransactWriteItems");
+  const items = t.sent[0].body.TransactItems.map((item: any) => item.Put);
+  assert.deepEqual(
+    items.map((put: any) => put.Item.id.S),
+    ["username#sam", "usr_1", "email#sam@x.com", "profile#prf_1"],
+  );
+  // Each write only goes through if nothing is there yet.
+  for (const put of items) assert.equal(put.ConditionExpression, "attribute_not_exists(id)");
+  assert.equal(items[0].Item.userId.S, "usr_1");
+});
+
+test("in DynamoDB, tells a taken username from an email that already has an account", async () => {
+  const t = dynamo();
+  t.refuse("ConditionalCheckFailed", "None", "None", "None");
+  assert.equal(await t.storage.createUser(SAM), "username-taken");
+  t.refuse("None", "None", "ConditionalCheckFailed", "None");
+  assert.equal(await t.storage.createUser(SAM), "account-exists");
+  // An account made with Google has no username, so its first write is the account itself.
+  t.refuse("ConditionalCheckFailed", "None", "None", "None");
+  assert.equal(await t.storage.createUser({ ...SAM, username: undefined, googleSub: "g-1" }), "account-exists");
+  // Anything else is a fault, not an answer.
+  t.refuse("None", "TransactionConflict", "None", "None");
+  await assert.rejects(t.storage.createUser(SAM), { name: "TransactionCanceledException" });
+});
+
+test("in DynamoDB, a username is set only on an account with none, and only if it is free", async () => {
+  const t = dynamo();
+  t.state.reply = { Item: { id: { S: "usr_1" }, username: { S: "sam" } } };
+  assert.equal((await t.storage.setUsername("usr_1", "sam"))!.username, "sam");
+  const [account, pointer] = t.sent[0].body.TransactItems;
+  assert.equal(account.Update.ConditionExpression, "attribute_exists(id) AND attribute_not_exists(username)");
+  assert.equal(pointer.Put.Item.id.S, "username#sam");
+  assert.equal(pointer.Put.ConditionExpression, "attribute_not_exists(id)");
+  t.refuse("None", "ConditionalCheckFailed");
+  assert.equal(await t.storage.setUsername("usr_1", "sam"), null);
+});
+
+test("uploading a task definition again replaces the older upload of it", async () => {
+  const t = setup();
+  const sam = (await t.register()).body.accessToken;
+  const attach = (token: string) => t.call("POST", `/v1/claim/${token}/attach`, undefined, sam);
+  const held = async () =>
+    Object.fromEntries(
+      (await t.call("GET", "/v1/listings", undefined, sam)).body.map(
+        (l: { id: string; taskDefinitions: { id: string }[] }) => [l.id, l.taskDefinitions.map((d) => d.id)],
+      ),
+    );
+
+  await attach(t.upload(1, ["tc_a", "tc_b"]));
+  t.clock.now = new Date("2026-12-11T12:00:00Z");
+  const second = await attach(t.upload(2, ["tc_a"]));
+  assert.deepEqual(
+    second.body.taskDefinitions.map((d: { id: string }) => d.id),
+    ["tc_a"],
+  );
+  assert.deepEqual(await held(), { lst_1: ["tc_b"], lst_2: ["tc_a"] });
+  assert.deepEqual(t.retired, []);
+
+  // Once a newer upload holds the rest, the first one goes.
+  t.clock.now = new Date("2026-12-12T12:00:00Z");
+  await attach(t.upload(3, ["tc_b"]));
+  assert.deepEqual(t.retired, [["upl_1", "upl_3"]]);
+  assert.deepEqual(await held(), { lst_2: ["tc_a"], lst_3: ["tc_b"] });
+  assert.equal((await t.call("GET", "/v1/listings/lst_1", undefined, sam)).status, 404);
+
+  // An older link opened late doesn't take the place of what came after it.
+  t.clock.now = new Date("2026-12-09T12:00:00Z");
+  await attach(t.upload(4, ["tc_a"]));
+  assert.deepEqual(t.retired.at(-1), ["upl_4", "upl_2"]);
+  assert.deepEqual(await held(), { lst_2: ["tc_a"], lst_3: ["tc_b"] });
 });

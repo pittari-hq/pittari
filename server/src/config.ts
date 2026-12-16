@@ -49,7 +49,7 @@ export function loadConfig(
       webhookSecret: values.GITHUB_WEBHOOK_SECRET,
       stateSecret: values.GITHUB_STATE_SECRET,
     },
-    webUrl: (values.SURRENDER_WEB_URL ?? DEFAULT_WEB_URL).replace(/\/+$/, ""),
+    webUrl: (values.PITTARI_WEB_URL ?? DEFAULT_WEB_URL).replace(/\/+$/, ""),
     port: Number(values.PORT ?? DEFAULT_PORT),
   };
 }

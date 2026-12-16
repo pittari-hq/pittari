@@ -8,15 +8,63 @@ from pathlib import Path
 
 import pytest
 
-from surrender import client, repos
+from pittari import client, config, picker, pulls, repos, review
+
+
+# Each supported tool's folder, pointed at an empty folder so no test reads this machine's sessions.
+_TOOL_DIRS = (
+    "PITTARI_VSCODE_GLOBAL_STORAGE", "COPILOT_VSCODE_USER_DIR", "COPILOT_CLI_DATA_DIR", "CLINE_DATA_DIR",
+    "ROO_CODE_DATA_DIR", "KILO_CODE_DATA_DIR", "CONTINUE_DATA_DIR", "QWEN_CODE_DATA_DIR", "GOOSE_DATA_DIR",
+    "AMP_DATA_DIR", "DROID_DATA_DIR", "PI_DATA_DIR", "KIMI_DATA_DIR", "CRUSH_DATA_DIR", "CURSOR_CLI_DATA_DIR",
+    "AMAZON_Q_DATA_DIR", "KIRO_CLI_DATA_DIR", "ZED_DATA_DIR", "OPENHANDS_DATA_DIR", "WARP_DATA_DIR", "CURSOR_USER_DIR",
+)  # fmt: skip
+# The tools' own settings, which would otherwise point somewhere else.
+_TOOL_OVERRIDES = (
+    "CLINE_DIR", "CLINE_SESSION_DATA_DIR", "CONTINUE_GLOBAL_DIR", "QWEN_RUNTIME_DIR", "QWEN_HOME", "GOOSE_PATH_ROOT",
+    "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "KIMI_SHARE_DIR", "CRUSH_GLOBAL_DATA", "COPILOT_HOME",
+    "OPENHANDS_CONVERSATIONS_DIR", "OPENHANDS_PERSISTENCE_DIR", "OH_CONVERSATIONS_PATH", "VSCODE_PORTABLE",
+)  # fmt: skip
 
 
 @pytest.fixture(autouse=True)
 def isolated_dirs(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("SURRENDER_CONFIG_DIR", str(tmp_path / "config"))
-    monkeypatch.setenv("SURRENDER_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.delenv("SURRENDER_API_URL", raising=False)
-    monkeypatch.delenv("SURRENDER_WEB_URL", raising=False)
+    monkeypatch.setenv("PITTARI_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("PITTARI_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("PITTARI_API_URL", raising=False)
+    # The session upload, `pittari upload`, is still tested, though the command is hidden without this.
+    monkeypatch.setenv("PITTARI_VERIFY", "1")
+    # No test runs a real coding agent: a test that wants a reviewer puts a stand-in in review.REVIEWERS.
+    real, run = subprocess.run, review._run
+    guarded = lambda argv, stdin, cwd: pytest.fail(f"a test ran {argv[0]}") if subprocess.run is real else run(argv, stdin, cwd)  # noqa: E731
+    monkeypatch.setattr(review, "_run", guarded)
+    # No test waits on this terminal's keys, however it is run.
+    monkeypatch.setattr(picker, "_key_reader", lambda: None)
+    # No test opens a browser.
+    monkeypatch.setattr("webbrowser.open", lambda *_a, **_k: False)
+    monkeypatch.delenv("PITTARI_WEB_URL", raising=False)
+    # Nothing on this machine is read unless a test puts it there.
+    monkeypatch.setenv("PITTARI_DOWNLOADS_DIR", str(tmp_path / "downloads"))
+    monkeypatch.setenv("CLAUDE_COWORK_DIR", str(tmp_path / "cowork"))
+    for var in _TOOL_DIRS:
+        monkeypatch.setenv(var, str(tmp_path / "tools" / var.lower()))
+    for var in _TOOL_OVERRIDES:
+        monkeypatch.delenv(var, raising=False)
+    # Bundles written without --out land here, never in the real home folder.
+    path = config.config_path()
+    path.parent.mkdir(parents=True)
+    path.write_text(f"output_dir = {json.dumps(str(tmp_path / 'bundles'))}\n", encoding="utf-8")
+    # No test reaches pittari.com for the rubric: a test that wants the latest one serves it from FakeApi.
+    real_fetch = client.fetch_rubric
+
+    def fetch_rubric(cfg):
+        if "127.0.0.1" not in cfg.effective_api_url:
+            raise client.NetworkError("tests don't reach the real server")
+        return real_fetch(cfg)
+
+    monkeypatch.setattr(client, "fetch_rubric", fetch_rubric)
+    # No test reaches GitHub: a test that wants pull requests stands in for `gh`.
+    monkeypatch.setattr(pulls, "available", lambda: False)
+    monkeypatch.setattr(pulls, "_api", lambda *a, **k: pytest.fail("a test ran gh"))
     # A web app that happens to be running on this machine is not part of any test.
     monkeypatch.setattr(client, "_hand_to_local_web_app", lambda *_: False)
     repos.clear_cache()

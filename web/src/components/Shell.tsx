@@ -81,23 +81,23 @@ function DemoPill() {
   );
 }
 
-// Account, how it works, agreements, upload, the upload's link, repos, processing.
-const ONBOARDING_STEPS = 7;
+// Account, how it works, agreements.
+const ONBOARDING_STEPS = 3;
 
 /**
  * The onboarding frame: logo, where you are, one question, one action.
  * `step` is 1-based; leave it out on screens outside the flow.
+ * `split` gives a desktop screen 2 columns that fill the window, so one can scroll beside the other.
  */
 export function FlowShell({
   step,
-  progress = 1,
   back,
+  split,
   children,
 }: {
   step?: number;
-  /** How far through this step, 0 to 1, for a step with several screens. Its segment is wider and fills as they go. */
-  progress?: number;
-  back?: string | (() => void);
+  back?: string;
+  split?: boolean;
   children: ReactNode;
 }) {
   const backClass =
@@ -109,22 +109,27 @@ export function FlowShell({
     </>
   );
   return (
-    <div className="flex min-h-dvh flex-col items-center px-5 pb-16">
+    <div
+      className={cx(
+        "flex min-h-dvh flex-col items-center px-5 pb-16",
+        split && "lg:h-dvh lg:pb-0",
+      )}
+    >
       <header className="pb-9 pt-12">
         <Logo />
       </header>
-      <div className="w-full max-w-[26rem]">
+      <main
+        className={cx(
+          "w-full max-w-[26rem]",
+          split && "lg:flex lg:min-h-0 lg:max-w-[56rem] lg:flex-1 lg:flex-col",
+        )}
+      >
         <div className="mb-9 grid h-5 grid-cols-3 items-center">
           <div>
-            {typeof back === "string" && (
+            {back && (
               <Link to={back} className={backClass}>
                 {backLabel}
               </Link>
-            )}
-            {typeof back === "function" && (
-              <button type="button" onClick={back} className={backClass}>
-                {backLabel}
-              </button>
             )}
           </div>
           {step ? (
@@ -132,26 +137,15 @@ export function FlowShell({
               className="flex justify-center gap-1"
               aria-label={`Step ${step} of ${ONBOARDING_STEPS}`}
             >
-              {Array.from({ length: ONBOARDING_STEPS }, (_, i) => {
-                const current = i === step - 1;
-                return (
-                  <li
-                    key={i}
-                    className={cx(
-                      "h-1 overflow-hidden rounded-full bg-line",
-                      current && progress < 1 ? "w-14" : "w-5",
-                      "transition-[width] duration-300",
-                    )}
-                  >
-                    <div
-                      className="h-full rounded-full bg-paper transition-[width] duration-300"
-                      style={{
-                        width: `${(current ? progress : i < step ? 1 : 0) * 100}%`,
-                      }}
-                    />
-                  </li>
-                );
-              })}
+              {Array.from({ length: ONBOARDING_STEPS }, (_, i) => (
+                <li
+                  key={i}
+                  className={cx(
+                    "h-1 w-5 rounded-full",
+                    i < step ? "bg-paper" : "bg-line",
+                  )}
+                />
+              ))}
             </ol>
           ) : (
             <span />
@@ -159,13 +153,16 @@ export function FlowShell({
           <AccountMenu />
         </div>
         {children}
-      </div>
+      </main>
       <DemoPill />
     </div>
   );
 }
 
-/** The frame for the listing once onboarding is done. */
+/**
+ * The frame for the profile and the pages anyone can open. Signed out, the corner holds
+ * the way in instead of the account menu.
+ */
 export function AppShell({
   children,
   account = true,
@@ -173,14 +170,27 @@ export function AppShell({
   children: ReactNode;
   account?: boolean;
 }) {
+  const { user, loading } = useAuth();
   return (
     <div className="min-h-dvh pb-24">
       <header className="border-b border-line">
         <div className="mx-auto flex h-14 max-w-4xl items-center justify-between px-5">
-          <Link to="/" aria-label="surrender.AI home">
-            <Logo size={17} />
+          <Link to="/" aria-label="Pittari home">
+            <Logo size={24} />
           </Link>
-          {account && <AccountMenu />}
+          {account &&
+            (user ? (
+              <AccountMenu />
+            ) : (
+              !loading && (
+                <Link
+                  to={START_PATH}
+                  className="text-[13px] text-mute underline decoration-line underline-offset-4 transition-colors hover:text-paper hover:decoration-mute"
+                >
+                  Get your own quote
+                </Link>
+              )
+            ))}
         </div>
       </header>
       <main className="mx-auto max-w-4xl px-5 pt-10">{children}</main>

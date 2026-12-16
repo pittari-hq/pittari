@@ -1,19 +1,34 @@
 import type {
   Bounty,
+  CardClaim,
+  CardRequest,
+  CardRequestInput,
   DeletionReceipt,
-  GitHubInstallResult,
-  Listing,
-  SurrenderApi,
+  MyCard,
   PolicyAcceptance,
+  PublicCard,
+  PublicProfile,
   QuoteRequest,
+  PittariApi,
+  TaskCard,
   User,
 } from "./types";
 
-const TOKEN_STORAGE_KEY = "surrender_aws_access_token";
+const TOKEN_STORAGE_KEY = "pittari_aws_access_token";
 /** The Google sign-in this tab started. One started anywhere else is refused when it comes back. */
-const GOOGLE_STATE_KEY = "surrender_google_state";
+const GOOGLE_STATE_KEY = "pittari_google_state";
 
-export class AwsHttpBackend implements SurrenderApi {
+/** A refusal from the server, with its status so a caller can tell an expired link from a failure. */
+class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+export class AwsHttpBackend implements PittariApi {
   private baseUrl: string;
 
   constructor(baseUrl: string) {
@@ -47,10 +62,11 @@ export class AwsHttpBackend implements SurrenderApi {
       } catch {
         // ignore JSON parse error
       }
-      throw new Error(msg);
+      throw new HttpError(msg, res.status);
     }
-    if (res.status === 204) return undefined as T;
-    return (await res.json()) as T;
+    // Some calls answer with no body at all.
+    const text = await res.text();
+    return (text ? JSON.parse(text) : undefined) as T;
   }
 
   async getCurrentUser(): Promise<User | null> {
@@ -62,8 +78,21 @@ export class AwsHttpBackend implements SurrenderApi {
     }
   }
 
+  async checkUsername(username: string): Promise<{ available: boolean }> {
+    return this.request<{ available: boolean }>(
+      `/v1/usernames/${encodeURIComponent(username)}`,
+    );
+  }
+
+  async setUsername(username: string): Promise<User> {
+    return this.request<User>("/v1/account/username", {
+      method: "POST",
+      body: JSON.stringify({ username }),
+    });
+  }
+
   async register(input: {
-    name: string;
+    username: string;
     email: string;
     password: string;
   }): Promise<User> {
@@ -127,27 +156,68 @@ export class AwsHttpBackend implements SurrenderApi {
     return data.user;
   }
 
-  async getClaimListing(claimToken: string): Promise<Listing> {
-    return this.request<Listing>(`/v1/claim/${encodeURIComponent(claimToken)}`);
+  async getCardClaim(claimToken: string): Promise<CardClaim | null> {
+    try {
+      const claim = await this.request<CardClaim & { claimed?: boolean }>(
+        `/v1/card-claims/${encodeURIComponent(claimToken)}`,
+      );
+      // A server from before links expired still answers for a used link, and marks it claimed.
+      return claim.claimed ? null : { cards: claim.cards };
+    } catch (err) {
+      // Used, older than 7 days, or never made: the server words all three as expired.
+      if (
+        err instanceof HttpError &&
+        (err.status === 404 || err.status === 410)
+      )
+        return null;
+      throw err;
+    }
   }
 
-  async attachClaimToCurrentUser(claimToken: string): Promise<Listing> {
-    return this.request<Listing>(
-      `/v1/claim/${encodeURIComponent(claimToken)}/attach`,
-      {
-        method: "POST",
-      },
+  async attachCardClaim(claimToken: string): Promise<TaskCard[]> {
+    const { cards } = await this.request<{ cards: TaskCard[] }>(
+      `/v1/card-claims/${encodeURIComponent(claimToken)}/attach`,
+      { method: "POST" },
+    );
+    return cards;
+  }
+
+  async listMyCards(): Promise<MyCard[]> {
+    return this.request<MyCard[]>("/v1/cards");
+  }
+
+  async deleteCard(cardId: string): Promise<void> {
+    await this.request(`/v1/cards/${encodeURIComponent(cardId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  async listCardRequests(cardId: string): Promise<CardRequest[]> {
+    return this.request<CardRequest[]>(
+      `/v1/cards/${encodeURIComponent(cardId)}/requests`,
     );
   }
 
-  async getListing(listingId: string): Promise<Listing> {
-    return this.request<Listing>(
-      `/v1/listings/${encodeURIComponent(listingId)}`,
+  async getPublicCard(cardId: string): Promise<PublicCard> {
+    return this.request<PublicCard>(
+      `/v1/public/cards/${encodeURIComponent(cardId)}`,
     );
   }
 
-  async listMyListings(): Promise<Listing[]> {
-    return this.request<Listing[]>("/v1/listings");
+  async getPublicProfile(profileId: string): Promise<PublicProfile> {
+    return this.request<PublicProfile>(
+      `/v1/public/profiles/${encodeURIComponent(profileId)}`,
+    );
+  }
+
+  async sendCardRequest(
+    cardId: string,
+    input: CardRequestInput,
+  ): Promise<void> {
+    await this.request(
+      `/v1/public/cards/${encodeURIComponent(cardId)}/requests`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
   }
 
   async completeTutorial(): Promise<User> {
@@ -172,52 +242,6 @@ export class AwsHttpBackend implements SurrenderApi {
     });
   }
 
-  async getGitHubInstallUrl(listingId: string): Promise<{ url: string }> {
-    return this.request<{ url: string }>(
-      `/v1/listings/${encodeURIComponent(listingId)}/github/install-url`,
-      { method: "POST" },
-    );
-  }
-
-  async completeGitHubInstall(result: GitHubInstallResult): Promise<Listing> {
-    return this.request<Listing>("/v1/github/installations", {
-      method: "POST",
-      body: JSON.stringify(result),
-    });
-  }
-
-  async startProcessing(listingId: string): Promise<Listing> {
-    return this.request<Listing>(
-      `/v1/listings/${encodeURIComponent(listingId)}/start-processing`,
-      { method: "POST" },
-    );
-  }
-
-  async simulateProcessingComplete(listingId: string): Promise<Listing> {
-    return this.getListing(listingId);
-  }
-
-  async setTaskListed(
-    listingId: string,
-    taskId: string,
-    listed: boolean,
-  ): Promise<Listing> {
-    return this.request<Listing>(
-      `/v1/listings/${encodeURIComponent(listingId)}/tasks/${encodeURIComponent(taskId)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify({ listed }),
-      },
-    );
-  }
-
-  async deleteProject(projectId: string): Promise<DeletionReceipt> {
-    return this.request<DeletionReceipt>(
-      `/v1/projects/${encodeURIComponent(projectId)}`,
-      { method: "DELETE" },
-    );
-  }
-
   async deleteAccount(): Promise<DeletionReceipt> {
     const receipt = await this.request<DeletionReceipt>("/v1/account", {
       method: "DELETE",
@@ -226,6 +250,7 @@ export class AwsHttpBackend implements SurrenderApi {
     return receipt;
   }
 
+  // The server has no bounty endpoints yet: bounties work on the mock backend only.
   async listBounties(): Promise<Bounty[]> {
     return this.request<Bounty[]>("/v1/bounties");
   }
@@ -234,10 +259,10 @@ export class AwsHttpBackend implements SurrenderApi {
     return this.request<Bounty>(`/v1/bounties/${encodeURIComponent(bountyId)}`);
   }
 
-  async submitBountyTask(bountyId: string, taskId: string): Promise<Bounty> {
+  async submitBountyCard(bountyId: string, cardId: string): Promise<Bounty> {
     return this.request<Bounty>(
       `/v1/bounties/${encodeURIComponent(bountyId)}/submission`,
-      { method: "PUT", body: JSON.stringify({ taskId }) },
+      { method: "PUT", body: JSON.stringify({ cardId }) },
     );
   }
 

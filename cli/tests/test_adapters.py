@@ -6,7 +6,7 @@ import json
 import sqlite3
 from pathlib import Path
 
-from surrender import adapters, schema
+from pittari import adapters, schema
 
 
 def _encode_varint(n: int) -> bytes:

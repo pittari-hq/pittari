@@ -1,5 +1,4 @@
 import "@testing-library/jest-dom";
 
-window.scrollTo = () => {};
-// As when a browser blocks the new tab: the trip to GitHub goes through the page under test.
-window.open = () => null;
+// A test of the dev server's own code runs without a page.
+if (typeof window !== "undefined") window.scrollTo = () => {};

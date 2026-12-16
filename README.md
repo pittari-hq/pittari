@@ -1,14 +1,14 @@
-# \o/ surrender.AI
+# Pittari
 
-surrender.AI turns your AI coding sessions and the GitHub repos you choose into redacted tasks that AI labs license to train and test their models.
+Pittari analyzes the work you've done with AI coding agents and gives you a quote for what it could be worth as RL tasks. For each task, the quote holds a task definition: what you asked for, which agent and model tried it, how hard it was for the model, and an estimated value range.
 
-You get a $5 advance for each task, plus 80% of what buyers ultimately pay. I keep 20% to cover the cost of turning sessions and code into tasks, negotiating with buyers, and processing payouts.
+The CLI runs on your computer and saves the result as JSON. Once pittari.com is live, you'll be able to add your task definitions to a profile where buyers can request them. Your code and your sessions are never sent to Pittari.
 
-This repo holds the open-source CLI that finds and uploads your sessions, the server that receives them, and the web app where you choose repos and see your listing.
+This repo holds the open-source CLI, the server that stores the task definitions you choose to upload, and the web app that shows your profile.
 
 ## Status
 
-The CLI, the web app, the GitHub App client and the server for accounts and uploads are here. [server/README.md](server/README.md) shows what happens to an upload and who can read it. The hosted service isn't live yet. Connecting repos to an account, tasks and deletion exist only as a contract in [docs/AWS_INTEGRATION.md](docs/AWS_INTEGRATION.md). Redaction and task building aren't part of this repo. In development the web app runs on a mock that keeps demo data in your browser.
+The CLI, the web app and the server for accounts and uploaded task definitions are here. The hosted service isn't live yet. In development the web app runs on a mock that keeps demo data in your browser.
 
 ## Use it
 
@@ -19,67 +19,68 @@ pipx install ./cli
 ```
 
 ```bash
-surrender
+pittari
 ```
 
-`surrender` finds the AI coding tools on this machine and lists the projects their sessions ran in. Every project starts ticked. Untick any you want to leave out, then press Enter to upload the rest and again to confirm. Your sessions stay on your machine until you do. After the upload it prints a link to continue setup in your browser.
+`pittari` finds the coding agents on your computer, reads their sessions and looks for large tasks and work the newest models struggled with. It shows an estimated value range for each and saves the result as JSON. Then it asks whether to add the tasks to a profile on pittari.com. If you say yes, it uploads the JSON and opens a link to sign in or create an account.
 
-Until the hosted service is live, run `surrender upload --local-preview` instead: it uploads nothing and opens the listing in the web app on your machine (see Develop).
+The CLI lists the coding agents you have installed, then built-in rules, in this order: Claude Code, Codex, Cursor CLI, Gemini CLI, then GitHub Copilot CLI. Move with the arrow keys and press Enter. The first one is selected to start. The agent you pick uses your account to send its provider an outline of each session. With built-in rules, nothing leaves your computer. To skip the question and use built-in rules, run:
+
+```bash
+pittari quote --review none --no-upload
+```
 
 | Command | What it does |
 | :--- | :--- |
-| `surrender` | Choose projects, upload their sessions and get a link to continue in your browser |
-| `surrender scan` | List the tools and projects found and count the secrets. Uploads nothing |
-| `surrender upload` | The same as `surrender` in a terminal. With `--yes`, uploads from a script or agent |
-| `surrender inspect` | List the largest sessions found |
-| `surrender link` | Show the link from your last upload |
-| `surrender package` | Save the bundle to disk instead of uploading it |
-| `surrender doctor` | Show which AI tools were found |
-| `surrender config` | Show or change settings |
+| `pittari` | Get your quote, then ask whether to add the task definitions to your profile |
+| `pittari quote` | The same. `--limit 10` keeps up to 10 task definitions. `--no-upload` skips the upload question. `--json` prints the quote as JSON |
+| `pittari continue` | Add your saved task definitions to a profile on pittari.com |
+| `pittari scan` | List the tools and projects found. Uploads nothing |
+| `pittari inspect` | List the largest sessions found |
+| `pittari link` | Show the link from your last upload |
+| `pittari doctor` | Show which AI tools were found, and which agent would analyze your sessions |
+| `pittari config` | Show or change settings |
 
-The CLI groups sessions by repo, or by folder for sessions outside a repo. Each group is a **project**. Choosing one includes all its sessions.
+Useful flags: `--tool cursor` reads one tool only. `--review none` uses built-in rules and no agent. `--review claude-code`, `codex`, `cursor-cli`, `gemini-cli` or `copilot-cli` uses that agent without asking. `--out DIR` saves the JSON somewhere else. `upload --local-preview` uploads nothing and makes a preview link for your local web app.
 
-Useful flags: `--tool cursor` reads one tool only. `--import-file conversations.json` adds a ChatGPT export (`--import-format claude-export` or `generic` for other files). `--local-preview` uploads nothing and makes a link for a web app running on your machine.
+Without a terminal, `pittari` runs `scan` and saves nothing. A script or an agent can run `pittari quote --json`, which uses built-in rules unless you name a reviewer. `pittari continue --yes` then uploads the saved task definitions without asking.
 
-Run `surrender upload` again to resume a failed or interrupted upload. `surrender upload --fresh` starts over.
+## What's in a task definition
 
-### From a script or an AI agent
+- **The task.** A title and a sentence about what you wanted built or fixed.
+- **Acceptance criteria.** A coding agent lists up to 12 things the finished work had to do. If you use built-in rules alone, the list is empty.
+- **Agent and model.** The coding agent that tried the task and the model it used, such as Claude Code with Opus 5.5.
+- **FrontierScore.** 0 to 100. Higher means the task looks harder for the newest models.
+- **Difficulty, Spec clarity and Expert time.** How hard the task was for the model, how clearly you described the finished work, and how long a skilled engineer new to the codebase would need to do it without AI.
+- **Verifiability and Completeness (0 to 100 each).** Verifiability measures how well a program could check the result. Completeness measures how much of the requested work was finished.
+- **The work.** Lines added and removed, files touched and commits.
+- **Estimated value.** A range for what the task might sell for. It's an estimate, never an offer. If the task matches a bounty, the bounty's name appears with the task.
 
-Without a terminal, `surrender` runs `scan` and uploads nothing.
+The full JSON format is in [docs/TASK_DEFINITION.md](docs/TASK_DEFINITION.md).
 
-```bash
-surrender scan
-```
+## How a session is analyzed
 
-```bash
-surrender upload --yes --exclude NAME
-```
+1. The CLI counts the facts from the session: lines, files, commits, your messages and the steps that failed.
+2. If you pick one, a coding agent you already have installed reads an outline of the session and answers the yes/no questions in the scoring rubric. It writes the title, the summary and the acceptance criteria, and labels each message you sent after the first as a bug report, a correction, a new request or something else. The outline shows your messages and how long you spent steering the agent. For each turn, it includes a one-line summary of what the agent did and the first 400 characters of its last reply. The agent sends it to its provider on your account: Anthropic for Claude Code, OpenAI for Codex, Cursor for Cursor CLI, Google for Gemini CLI, GitHub for Copilot CLI. Agents other than Claude Code run in their read-only mode. Pittari gets nothing from this step. Without an agent, built-in word-matching rules answer instead.
+3. The CLI calculates the scores from the answers. Built-in rules answer any question the agent leaves out.
+4. A bounty is a kind of work buyers are looking for right now, with a price range. The reviewing agent answers one question per bounty about the session. If a task matches, its estimated value range is at least as high as the bounty's range. Built-in rules can't tell what kind of work a session is, so they never match a bounty.
 
-Add `--json` to either for output a script can read. `scan --json` lists each project with its `id`, `name`, folder and repo. `--exclude` leaves a project out and `--only` keeps just the ones you name; repeat either flag. Both take a project's name, its repo (`owner/name`), its folder or its id. An upload without a terminal needs `--yes`. After an upload, `--json` prints the link to open next in `claimUrl`.
+The CLI reviews three sessions for each one it keeps. It counts a session once even if you resumed or forked it. It keeps the best tasks, with a limit of two per project while other projects have eligible tasks.
 
-## What gets uploaded
+## What goes to pittari.com
 
-- **Session text.** Prompts, replies, the commands the AI ran and their output, including any file contents in them. The CLI removes the secrets it recognises first.
-- **Where each session ran.** The session's folder path and the repo's remote URL. The CLI does not read repo files or git history.
+The CLI uploads your task definitions to pittari.com only if you say yes. The upload includes only the fields in [the JSON format](docs/TASK_DEFINITION.md). Before you upload, check each task definition for private details, including the title, summary and acceptance criteria.
 
-Before a session goes into the bundle, the CLI replaces these with `[REDACTED_SECRET]`:
+Each time it runs, the CLI asks pittari.com for the latest scoring rubric and the open bounties. The request includes no session data. If the request fails or the CLI can't read the reply, it uses its bundled rubric and no bounties.
 
-- API keys and tokens in known formats: OpenAI, Anthropic, GitHub, GitLab, AWS, Google, Slack, Stripe, Hugging Face, npm, PyPI, SendGrid and others
-- Private key blocks and JSON web tokens
-- Passwords inside URLs, such as `postgres://user:password@host`
-- Passwords, and generated values given to names like `API_KEY` or `access_token`, in env files, config, code and command flags
-
-Secrets the CLI misses stay in the upload, and so do names, email addresses and file paths. surrender.AI redacts again on its servers before a buyer sees anything.
-
-Uploaded sessions can contain code. After uploading, install the read-only surrender.AI GitHub App and choose "Only select repositories" on GitHub. For repos you pick, surrender.AI copies code and full commit history across all branches, tags and pull requests, including code later deleted and commit authors' names and emails. It reads pull requests, reviews, issues and comments on lines, in conversations and on commits, along with their authors' GitHub usernames. It skips GitHub Discussions and wikis. You can change your picks or remove the app on GitHub at any time. Projects without a GitHub repo share only their sessions.
-
-The bundle format is in [docs/BUNDLE_SPEC.md](docs/BUNDLE_SPEC.md).
+A task definition from the CLI is marked "Self-reported". Each one includes a fingerprint of its session, which can't be turned back into the session. A future "Verified" mark will require you to choose to upload the session and its code so Pittari can check the result again.
 
 ## Supported tools
 
 | Tool | Where it reads | Status |
 | :--- | :--- | :--- |
 | Claude Code | `~/.claude/projects` | Tested on real sessions |
+| Claude Cowork | Tasks that ran on this computer, in the Claude app's `local-agent-mode-sessions` folder (or `CLAUDE_COWORK_DIR`) | Tested on real tasks |
 | OpenAI Codex CLI | `~/.codex/sessions` | Tested on real sessions |
 | Cursor | Cursor's `state.vscdb` | Tested on real sessions |
 | Antigravity | `~/.gemini/antigravity*` | Tested on real sessions |
@@ -87,10 +88,35 @@ The bundle format is in [docs/BUNDLE_SPEC.md](docs/BUNDLE_SPEC.md).
 | OpenCode | `~/.local/share/opencode` (or `OPENCODE_DB`) | Written from the tool's source. Not yet run on real sessions. |
 | Grok (Grok Build and grok-cli) | `~/.grok` (or `GROK_HOME`) | Written from the tools' source. Not yet run on real sessions. |
 | Aider | `.aider.chat.history.md` at the top of repos under your home folder | Written from the tool's source. Not yet run on real sessions. |
+| Cursor CLI | `~/.cursor/chats/*/*/store.db` | Written from public descriptions (closed source). Not yet run on real sessions. |
+| GitHub Copilot in VS Code | `workspaceStorage/*/chatSessions/` in VS Code, Cursor, Windsurf and other VS Code-based editors | Written from the tool's source. Not yet run on real sessions. |
+| GitHub Copilot CLI | `~/.copilot/session-state/` (or `COPILOT_HOME`) | Written from the tool's published code (v1.0.63). Not yet run on real sessions. |
+| Cline | `~/.cline/data/`, and `globalStorage/saoudrizwan.claude-dev/tasks/` in any VS Code-based editor | Written from the tool's source. Not yet run on real sessions. |
+| Roo Code | `globalStorage/rooveterinaryinc.roo-cline/tasks/` in any VS Code-based editor | Written from the tool's source. Not yet run on real sessions. |
+| Kilo Code | `globalStorage/kilocode.kilo-code/tasks/` in any VS Code-based editor, `~/.kilocode/cli/` (Kilo Code 5 and earlier) | Written from the tool's source. Not yet run on real sessions. |
+| Continue | `~/.continue/sessions/` (or `CONTINUE_GLOBAL_DIR`) | Written from the tool's source. Not yet run on real sessions. |
+| Qwen Code | `~/.qwen/projects/*/chats/` (or `QWEN_HOME`) | Written from the tool's source. Not yet run on real sessions. |
+| Crush | `.crush/crush.db` in each project Crush lists in `~/.local/share/crush/projects.json` | Written from the tool's source. Not yet run on real sessions. |
+| Zed | `threads/threads.db` in Zed's data folder | Written from the tool's source. Not yet run on real sessions. |
+| Warp | `warp.sqlite` in Warp's data folder | Written from the tool's source. Not yet run on real sessions. |
+| Goose | `~/.local/share/goose/sessions/` (or `GOOSE_PATH_ROOT`) | Written from the tool's source. Not yet run on real sessions. |
+| Amp | `~/.local/share/amp/threads/` (threads Amp keeps only on its servers aren't on disk) | Written from public descriptions (closed source). Not yet run on real sessions. |
+| Factory Droid | `~/.factory/sessions/` | Written from public descriptions (closed source). Not yet run on real sessions. |
+| Pi | `~/.pi/agent/sessions/` (or `PI_CODING_AGENT_DIR`) | Written from the tool's source. Not yet run on real sessions. |
+| Kimi CLI | `~/.kimi/sessions/` (or `KIMI_SHARE_DIR`) | Written from the tool's source. Not yet run on real sessions. |
+| Amazon Q Developer CLI | `amazon-q/data.sqlite3` in the app data folder | Written from the tool's source. Not yet run on real sessions. |
+| Kiro CLI | `kiro-cli/data.sqlite3` in the app data folder | Written from public descriptions (closed source). Not yet run on real sessions. |
+| OpenHands | `~/.openhands/conversations/` | Written from the tool's source. Not yet run on real sessions. |
 | Windsurf | `~/.windsurf/transcripts` | Only conversations saved by a transcript hook. See below. |
-| ChatGPT export | `--import-file conversations.json` | Import |
-| Claude.ai export | `--import-file conversations.json --import-format claude-export` | Import |
+| ChatGPT export | The export ZIP in `~/Downloads`, or `--import-file` | Tested on made-up exports only |
+| Claude.ai export | The export ZIP in `~/Downloads`, or `--import-file` | Tested on made-up exports only |
 | Generic JSONL | `--import-file sessions.jsonl --import-format generic` | Import |
+
+**Kiro.** Kiro CLI is supported. The Kiro editor isn't yet.
+
+**Claude Cowork.** Only tasks that ran on this computer are found. Tasks that ran in the cloud aren't on disk.
+
+**Exported chats.** ChatGPT and Claude keep chats on their servers. Request an export (ChatGPT: Settings, Data controls, Export data. Claude: Settings, Privacy, Export data) and leave the ZIP in Downloads. Chats are left unticked, and go only when you tick them, add `--chats`, or name the export with `--import-file`.
 
 **Aider.** The search stops 6 folders deep and after 8 seconds. Set `AIDER_SEARCH_DIRS` to the folders that hold your repos if some are missed.
 
@@ -99,13 +125,6 @@ The bundle format is in [docs/BUNDLE_SPEC.md](docs/BUNDLE_SPEC.md).
 ```json
 { "hooks": { "post_cascade_response_with_transcript": [{ "command": "true" }] } }
 ```
-
-## How selling works
-
-- Your 80% is paid within 7 days of the sale.
-- Every task starts unlisted. Turn on its "Listed" switch to let surrender.AI show buyers a redacted sample and license the redacted task. Turn it off to stop new previews and licenses.
-- Buyers sign with surrender.AI. surrender.AI never puts you in contact with buyers or gives them your name, email or GitHub username.
-- You can delete any project and its tasks, or your whole account, at any time. Buyers keep licenses they already hold.
 
 ## Develop
 
@@ -121,26 +140,10 @@ make test
 make dev-web
 ```
 
-The web app opens at http://localhost:5173 on the mock backend. To walk the whole flow with your own sessions and no server, run `surrender upload --local-preview` and open the link it prints. While the web app is running, the CLI hands it the upload's summary (counts and repo names, no session text) and the link is short. Otherwise the link carries the summary itself.
+The web app opens at http://localhost:5173 on the mock backend. To see your own task definitions in it with no server, run `pittari continue --local-preview` and open the link it prints. While the web app is running, the CLI hands it the tasks and the link is short. Otherwise the link carries the tasks itself.
 
-Production builds use `VITE_API_MODE=aws` and `VITE_API_BASE_URL`, and never fall back to the mock.
-
-### Choose repos on GitHub
-
-By default a demo page stands in for GitHub. To use github.com, register a GitHub App once. The command opens GitHub with the settings filled in, and you click **Create GitHub App**:
-
-```bash
-make github-app
-```
-
-The GitHub App requests read-only access to contents (which includes commit history), issues, pull requests and metadata, for only the repos you pick. Setup saves its keys in `server/.env`, which Git ignores. Then:
-
-```bash
-make dev-github
-```
-
-"Choose repos on GitHub" now opens github.com. The default listing shows demo data, so to see your own repos open the link from `surrender upload --local-preview`. A listed repo connects when its Git remote points to a repo you pick on GitHub. The server in [`server/`](server) needs Node 22.18 or later.
+Production builds use `VITE_API_MODE=aws` and `VITE_API_BASE_URL`, and never fall back to the mock. The server in [`server/`](server) needs Node 22.18 or later.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The fonts in `cli/src/pittari/fonts` are under the SIL Open Font License.

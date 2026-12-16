@@ -1,0 +1,30 @@
+[
+  {
+    "id": "chip_design",
+    "title": "Chip design in RTL",
+    "ask": "Is the work mainly writing or verifying a chip design at the register-transfer level (RTL), in a language such as Verilog, SystemVerilog or VHDL?",
+    "minFrontierScore": 30,
+    "estimate": { "lowUsd": 100, "highUsd": 400 }
+  },
+  {
+    "id": "embedded_firmware",
+    "title": "Embedded firmware",
+    "ask": "Is the work mainly developing, testing or debugging firmware for a microcontroller or other embedded hardware?",
+    "minFrontierScore": 30,
+    "estimate": { "lowUsd": 100, "highUsd": 400 }
+  },
+  {
+    "id": "applied_cryptography",
+    "title": "Applied cryptography",
+    "ask": "Is the work mainly implementing or analyzing a cryptographic algorithm or protocol, and not just calling a library for ordinary encryption or sign-in?",
+    "minFrontierScore": 30,
+    "estimate": { "lowUsd": 150, "highUsd": 500 }
+  },
+  {
+    "id": "machine_checked_proofs",
+    "title": "Machine-checked proofs",
+    "ask": "Is the work mainly writing proofs in a proof assistant, such as Lean, Coq or Isabelle?",
+    "minFrontierScore": 30,
+    "estimate": { "lowUsd": 100, "highUsd": 400 }
+  }
+]

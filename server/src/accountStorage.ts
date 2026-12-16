@@ -18,6 +18,8 @@ const seconds = (at: Date) => Math.floor(at.getTime() / 1000);
 
 const emailKey = (email: string) => `email#${email}`;
 const googleKey = (sub: string) => `google#${sub}`;
+const profileKey = (profileId: string) => `profile#${profileId}`;
+const usernameKey = (username: string) => `username#${username}`;
 const sessionKey = (tokenHash: string) => `session#${tokenHash}`;
 const tripKey = (stateHash: string) => `trip#${stateHash}`;
 export const claimKey = (claimTokenHash: string) => `claim#${claimTokenHash}`;
@@ -91,27 +93,81 @@ export function accountStorage(options: { table: string; dynamo?: DynamoDBClient
     },
 
     async createUser(user) {
+      // The username's item comes first, so a refusal can be told apart from the others.
+      const TransactItems = [
+        ...(user.username ? [pointTo(usernameKey(user.username), user.id)] : []),
+        { Put: { TableName, Item: user, ConditionExpression: "attribute_not_exists(id)" } },
+        pointTo(emailKey(user.email), user.id),
+        ...(user.googleSub ? [pointTo(googleKey(user.googleSub), user.id)] : []),
+        ...(user.profileId ? [pointTo(profileKey(user.profileId), user.id)] : []),
+      ];
       try {
-        // All or nothing: two sign-ups with one email can't both succeed.
+        // All or nothing: two sign-ups with one email, or with one username, can't both succeed.
+        await db.send(new TransactWriteCommand({ TransactItems }));
+        return "created";
+      } catch (err) {
+        if (!refused(err)) throw err;
+        const first = (err as TransactionCanceledException).CancellationReasons?.[0];
+        return user.username && first?.Code === "ConditionalCheckFailed" ? "username-taken" : "account-exists";
+      }
+    },
+
+    findByUsername: (username) => follow(usernameKey(username)),
+
+    async setUsername(userId, username) {
+      try {
         await db.send(
           new TransactWriteCommand({
             TransactItems: [
-              { Put: { TableName, Item: user, ConditionExpression: "attribute_not_exists(id)" } },
-              pointTo(emailKey(user.email), user.id),
-              ...(user.googleSub ? [pointTo(googleKey(user.googleSub), user.id)] : []),
+              {
+                Update: {
+                  TableName,
+                  Key: { id: userId },
+                  UpdateExpression: "SET username = :username",
+                  ConditionExpression: "attribute_exists(id) AND attribute_not_exists(username)",
+                  ExpressionAttributeValues: { ":username": username },
+                },
+              },
+              pointTo(usernameKey(username), userId),
             ],
           }),
         );
-        return true;
       } catch (err) {
-        if (refused(err)) return false;
+        if (refused(err)) return null;
         throw err;
       }
+      return get<UserRecord>(userId);
     },
 
     getUser: (id) => get<UserRecord>(id),
     findByEmail: (email) => follow(emailKey(email)),
     findByGoogle: (sub) => follow(googleKey(sub)),
+    findByProfile: (profileId) => follow(profileKey(profileId)),
+
+    async addProfile(userId, profileId) {
+      try {
+        await db.send(
+          new TransactWriteCommand({
+            TransactItems: [
+              {
+                Update: {
+                  TableName,
+                  Key: { id: userId },
+                  UpdateExpression: "SET profileId = :profile",
+                  ConditionExpression: "attribute_exists(id) AND attribute_not_exists(profileId)",
+                  ExpressionAttributeValues: { ":profile": profileId },
+                },
+              },
+              pointTo(profileKey(profileId), userId),
+            ],
+          }),
+        );
+      } catch (err) {
+        // Another request gave it one a moment ago, and that one stays.
+        if (!refused(err)) throw err;
+      }
+      return (await get<UserRecord>(userId))!;
+    },
 
     async switchToGoogle(user, sub) {
       await db.send(

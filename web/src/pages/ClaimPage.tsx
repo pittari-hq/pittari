@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { api, type Listing } from "../api";
+import { api, type CardClaim } from "../api";
 import { useAuth } from "../context/AuthContext";
 import { AuthForm } from "../components/AuthForm";
+import { CardList } from "../components/CardList";
 import { FlowShell } from "../components/Shell";
 import {
   Button,
@@ -12,55 +13,55 @@ import {
   Loading,
   Title,
 } from "../components/ui";
-import { pathFor } from "../lib/routes";
-
-/** `surrender upload --local-preview` passes the bundle summary in the URL fragment. */
-function bundleFromHash(hash: string): string | null {
-  return hash.match(/bundle=([A-Za-z0-9\-_]+)/)?.[1] ?? null;
+import { formatUsdRange, sumEstimates } from "../lib/money";
+/** `pittari continue --local-preview` puts its task definitions in the link when no dev server took them. */
+function cardsFromHash(hash: string): string | null {
+  return hash.match(/cards=([A-Za-z0-9\-_]+)/)?.[1] ?? null;
 }
 
-function Stat({ value, label }: { value: number; label: string }) {
-  return (
-    <div className="flex-1 px-4 py-3.5">
-      <div className="font-display text-2xl font-semibold tabular-nums text-paper">
-        {value.toLocaleString()}
-      </div>
-      <div className="mt-0.5 text-[13px] text-mute">{label}</div>
-    </div>
-  );
-}
-
+/**
+ * The link the CLI prints after it uploads task definitions: see them, sign in or create an
+ * account, and they join the profile. It works once, and for 7 days at most.
+ */
 export function ClaimPage() {
   const { token = "" } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
   const { user } = useAuth();
 
-  const [listing, setListing] = useState<Listing | null | undefined>(undefined);
+  // undefined while loading, "expired" once it was used or ran out, "broken" when it can't be read.
+  const [claim, setClaim] = useState<
+    CardClaim | "expired" | "broken" | undefined
+  >(undefined);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
     api
-      .getClaimListing(token, bundleFromHash(location.hash))
-      .then((found) => {
-        if (active) setListing(found);
-      })
-      .catch(() => {
-        if (active) setListing(null);
-      });
+      .getCardClaim(token, cardsFromHash(location.hash))
+      .then((found) => active && setClaim(found ?? "expired"))
+      .catch(() => active && setClaim("broken"));
     return () => {
       active = false;
     };
   }, [token, location.hash]);
 
-  const claim = async () => {
-    const claimed = await api.attachClaimToCurrentUser(token);
-    navigate(pathFor(claimed));
+  // The profile sends a new account through how it works and the agreements first.
+  // Signing in happens on this page too, so a refusal is shown here, not in that form.
+  const add = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.attachCardClaim(token);
+      navigate("/");
+    } catch (err) {
+      setError(errorMessage(err));
+      setBusy(false);
+    }
   };
 
-  if (listing === undefined) {
+  if (claim === undefined) {
     return (
       <FlowShell>
         <Loading />
@@ -68,53 +69,71 @@ export function ClaimPage() {
     );
   }
 
-  if (listing === null) {
+  if (claim === "expired" || claim === "broken") {
     return (
       <FlowShell>
         <Title sub="Run this again to get a new link.">
-          This upload link doesn't work
+          {claim === "expired"
+            ? "This link has expired"
+            : "This link doesn't work"}
         </Title>
-        <Command text="surrender" />
+        <Command text="pittari" />
       </FlowShell>
     );
   }
 
+  const count = claim.cards.length;
+  const cards = `${count} task definition${count === 1 ? "" : "s"}`;
+
   return (
-    <FlowShell step={5}>
-      <Title>Sessions uploaded</Title>
-
-      <div className="mb-8 flex divide-x divide-line rounded-xl border border-line bg-panel">
-        <Stat value={listing.sessionCount} label="Sessions" />
-        <Stat value={listing.projects.length} label="Projects" />
-        <Stat value={listing.agents.length} label="Coding agents" />
-      </div>
-
-      {user ? (
-        <div className="space-y-4">
-          <p className="text-sm text-mute">
-            Signed in as <span className="text-paper">{user.email}</span>
-          </p>
-          <ErrorText>{error}</ErrorText>
-          <Button
-            full
-            busy={busy}
-            onClick={async () => {
-              setBusy(true);
-              setError(null);
-              try {
-                await claim();
-              } catch (err) {
-                setError(errorMessage(err));
-                setBusy(false);
-              }
-            }}
-          >
-            Continue
-          </Button>
+    <FlowShell split>
+      {/* On desktop the list scrolls on the left, and the way to add it stays in view on the right. */}
+      <div className="lg:grid lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[auto_minmax(0,1fr)] lg:gap-x-14">
+        <div className="lg:col-start-2 lg:row-start-1">
+          {user ? (
+            <Title>{`Add ${cards}`}</Title>
+          ) : (
+            <Title sub="Save task cards to your profile, share with others, and get requests from buyers.">
+              Create an account
+            </Title>
+          )}
         </div>
-      ) : (
-        <AuthForm initialMode="register" onDone={claim} />
-      )}
+
+        <div className="mb-8 lg:col-start-1 lg:row-span-2 lg:row-start-1 lg:mb-0 lg:flex lg:min-h-0 lg:flex-col">
+          {/* What they come to together stays put above the list. One on its own already says it. */}
+          {count > 1 && (
+            <div className="mb-6">
+              <div className="font-mono text-[11px] text-dim">
+                Total estimated value · {cards}
+              </div>
+              <div className="mt-2 whitespace-nowrap font-display text-4xl font-extrabold leading-[0.9] tracking-[-0.02em] tabular-nums text-paper">
+                {formatUsdRange(
+                  sumEstimates(claim.cards.map((c) => c.estimate)),
+                )}
+              </div>
+            </div>
+          )}
+          <div className="lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pb-16 lg:pr-3 lg:[mask-image:linear-gradient(to_bottom,black_calc(100%-3rem),transparent)] lg:[scrollbar-color:var(--color-line)_transparent] lg:[scrollbar-width:thin]">
+            <CardList cards={claim.cards} />
+          </div>
+        </div>
+
+        <div className="lg:col-start-2 lg:row-start-2 lg:overflow-y-auto lg:pb-16 lg:[scrollbar-color:var(--color-line)_transparent] lg:[scrollbar-width:thin]">
+          {user ? (
+            <div className="space-y-4">
+              <p className="text-sm text-mute">
+                Signed in as <span className="text-paper">{user.email}</span>
+              </p>
+              <ErrorText>{error}</ErrorText>
+              <Button full busy={busy} onClick={add}>
+                Add to my profile
+              </Button>
+            </div>
+          ) : (
+            <AuthForm initialMode="register" onDone={add} />
+          )}
+        </div>
+      </div>
     </FlowShell>
   );
 }

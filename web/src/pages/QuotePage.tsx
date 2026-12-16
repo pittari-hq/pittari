@@ -19,7 +19,7 @@ import {
   INDUSTRIES,
   LANGUAGES,
 } from "../data/quoteRequest";
-import { HOW_IT_WORKS_PATH, SIGN_IN, START_PATH } from "../lib/routes";
+import { HOW_IT_WORKS_PATH, START_PATH } from "../lib/routes";
 
 /** One question. A square marks "pick any", a circle marks "pick one". */
 function Choices<T extends string>({
@@ -109,7 +109,7 @@ function Missing({ children }: { children: ReactNode }) {
   );
 }
 
-/** For data that isn't code: what they have, so surrender.AI can come back with a quote. */
+/** For data that isn't code: what they have, so Pittari can come back with a quote. */
 export function QuotePage() {
   const navigate = useNavigate();
   const { user, loading, refreshUser } = useAuth();
@@ -136,7 +136,7 @@ export function QuotePage() {
       </FlowShell>
     );
   }
-  if (!user) return <Navigate to={START_PATH} state={SIGN_IN} replace />;
+  if (!user) return <Navigate to={START_PATH} replace />;
   if (user.quoteRequestedAt) return <Navigate to={HOW_IT_WORKS_PATH} replace />;
 
   const submit = async (e: FormEvent) => {

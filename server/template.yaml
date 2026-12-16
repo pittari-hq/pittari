@@ -1,13 +1,13 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
-  The surrender.AI server: accounts, and uploads from the CLI, which go straight to a private S3
-  bucket. This is everything that runs: one API, one function, one bucket and one table.
+  The Pittari server: accounts, task definitions, and uploads from the CLI, which go straight to a
+  private S3 bucket. This is everything that runs: one API, one function, one bucket and one table.
 
 Parameters:
   WebUrl:
     Type: String
-    Default: https://app.surrender.ai
+    Default: https://app.pittari.com
     AllowedPattern: "https?://[^/]+"
     Description: The web app, with no slash at the end. Claim links open here, and only its pages can call the API from a browser.
   MaxUploadBytes:
@@ -34,7 +34,7 @@ Parameters:
   ApiDomain:
     Type: String
     Default: ""
-    Description: The API's own domain, for example api.surrender.ai. Empty uses the address AWS gives it.
+    Description: The API's own domain, for example api.pittari.com. Empty uses the address AWS gives it.
   CertificateArn:
     Type: String
     Default: ""
@@ -78,6 +78,13 @@ Resources:
             TagFilters:
               - Key: state
                 Value: unfinished
+          # A newer upload holds every task definition this one did.
+          - Id: delete-replaced-uploads
+            Status: Enabled
+            ExpirationInDays: 1
+            TagFilters:
+              - Key: state
+                Value: replaced
 
   UploadsPolicy:
     Type: AWS::S3::BucketPolicy
@@ -95,8 +102,8 @@ Resources:
               Bool:
                 aws:SecureTransport: "false"
 
-  # Uploads (size, checksum, status, counts, project names) and accounts. No session text, and
-  # passwords and tokens only as hashes.
+  # Uploads (size, checksum, status, counts, project names), accounts, task definitions and what buyers
+  # wrote to ask about a card. No session text, and passwords and tokens only as hashes.
   Records:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
@@ -125,14 +132,15 @@ Resources:
         ThrottlingBurstLimit: 100
       CorsConfiguration:
         AllowOrigins: [!Ref WebUrl]
-        AllowMethods: [GET, POST]
+        # DELETE is for a signed-in person deleting one of their task definitions.
+        AllowMethods: [GET, POST, DELETE]
         AllowHeaders: [authorization, content-type]
         MaxAge: 3600
 
   Function:
     Type: AWS::Serverless::Function
     Properties:
-      Description: Handles accounts, and starts and finishes uploads. Never handles a bundle's contents.
+      Description: Handles accounts and task definitions, and starts and finishes uploads. Never handles a bundle's contents.
       CodeUri: dist
       Handler: lambda.handler
       Runtime: nodejs24.x
@@ -190,6 +198,39 @@ Resources:
         Listing:
           Type: HttpApi
           Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/listings/{id}" }
+        Username:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/usernames/{username}" }
+        Rubric:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: /v1/rubric }
+        SendCards:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: /v1/cards }
+        Cards:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: /v1/cards }
+        DeleteCard:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: DELETE, Path: "/v1/cards/{id}" }
+        CardRequests:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/cards/{id}/requests" }
+        CardClaim:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/card-claims/{token}" }
+        CardAttach:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/card-claims/{token}/attach" }
+        PublicCard:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/public/cards/{id}" }
+        PublicProfile:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/public/profiles/{profileId}" }
+        RequestCard:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/public/cards/{id}/requests" }
 
   # The server can add uploads but can't read, list or delete them: there is no s3:GetObject,
   # s3:ListBucket or s3:DeleteObject here. Keep it that way. It can't list the table either.
@@ -227,7 +268,8 @@ Resources:
                   Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GoogleSecretParameter}"
                 - !Ref AWS::NoValue
 
-  # Upload and account ids, sizes and kinds of error. Never an email address.
+  # Upload, account and card ids, sizes, counts and kinds of error. Never an email address, and
+  # never the text of a card or of a buyer's request.
   Logs:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -253,7 +295,7 @@ Resources:
 
 Outputs:
   ApiUrl:
-    Description: Set SURRENDER_API_URL to this for the CLI, and VITE_API_BASE_URL for the web app.
+    Description: Set PITTARI_API_URL to this for the CLI, and VITE_API_BASE_URL for the web app.
     Value: !GetAtt Api.ApiEndpoint
   Bucket:
     Description: Where uploads are kept.

@@ -5,11 +5,11 @@ import {
   api,
   type Bounty,
   type BountySubmissionStatus,
-  type ExtractedTask,
+  type MyCard,
 } from "../api";
 import { useAuth } from "../context/AuthContext";
 import { AppShell } from "../components/Shell";
-import { TaskPicker } from "../components/TaskPicker";
+import { CardPicker } from "../components/CardPicker";
 import {
   Button,
   cx,
@@ -19,7 +19,7 @@ import {
   TextButton,
 } from "../components/ui";
 import { formatUsd } from "../lib/money";
-import { SIGN_IN, START_PATH } from "../lib/routes";
+import { START_PATH } from "../lib/routes";
 
 export const SUBMISSION_STATUS: Record<
   BountySubmissionStatus,
@@ -30,10 +30,7 @@ export const SUBMISSION_STATUS: Record<
   rejected: { label: "Not accepted", className: "text-mute" },
 };
 
-/**
- * The seller picks which of the tasks they already have answers the bounty. Nothing
- * is uploaded here.
- */
+/** The person picks which of their task definitions answers the bounty. */
 function Submission({
   bounty,
   onChange,
@@ -41,19 +38,16 @@ function Submission({
   bounty: Bounty;
   onChange: (bounty: Bounty) => void;
 }) {
-  const [tasks, setTasks] = useState<ExtractedTask[] | null>(null);
-  const [picked, setPicked] = useState<ExtractedTask | null>(null);
+  const [cards, setCards] = useState<MyCard[] | null>(null);
+  const [picked, setPicked] = useState<MyCard | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     api
-      .listMyListings()
-      .then((listings) => {
-        if (!active) return;
-        setTasks(listings.flatMap((l) => l.tasks));
-      })
+      .listMyCards()
+      .then((loaded) => active && setCards(loaded))
       .catch((err) => active && setError(errorMessage(err)));
     return () => {
       active = false;
@@ -80,7 +74,7 @@ function Submission({
       <>
         <div className="flex items-center justify-between gap-4 rounded-xl border border-line bg-panel px-4 py-3.5">
           <div>
-            <div className="text-sm text-paper">{submission.taskTitle}</div>
+            <div className="text-sm text-paper">{submission.cardTitle}</div>
             <div className={cx("mt-0.5 text-[13px]", status.className)}>
               {status.label}
             </div>
@@ -101,17 +95,17 @@ function Submission({
     );
   }
 
-  if (!tasks) return error ? <ErrorText>{error}</ErrorText> : <Loading />;
+  if (!cards) return error ? <ErrorText>{error}</ErrorText> : <Loading />;
 
   return (
     <>
-      <TaskPicker tasks={tasks} value={picked} onChange={setPicked} />
+      <CardPicker cards={cards} value={picked} onChange={setPicked} />
       <div className="mt-4 flex items-center gap-4">
         <Button
           disabled={!picked}
           busy={busy}
           onClick={() =>
-            picked && send(() => api.submitBountyTask(bounty.id, picked.id))
+            picked && send(() => api.submitBountyCard(bounty.id, picked.id))
           }
         >
           Submit for review
@@ -122,7 +116,7 @@ function Submission({
   );
 }
 
-/** One bounty: the task, everything a solution has to meet, and the seller's submission. */
+/** One bounty: the task, everything a solution has to meet, and the person's submission. */
 export function BountyPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
@@ -132,7 +126,7 @@ export function BountyPage() {
   useEffect(() => {
     if (loading) return;
     if (!user) {
-      navigate(START_PATH, { replace: true, state: SIGN_IN });
+      navigate(START_PATH, { replace: true });
       return;
     }
     let active = true;
@@ -198,7 +192,7 @@ export function BountyPage() {
 
       <section className="mt-9">
         <h2 className="mb-2.5 text-[13px] text-mute">
-          {bounty.submission ? "Your submission" : "Choose a task"}
+          {bounty.submission ? "Your submission" : "Choose a task definition"}
         </h2>
         <Submission bounty={bounty} onChange={setBounty} />
       </section>

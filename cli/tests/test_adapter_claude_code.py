@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from surrender import schema as S
-from surrender.adapters.claude_code import ClaudeCode
+from pittari import schema as S
+from pittari.adapters.claude_code import ClaudeCode
 
 SID = "11111111-aaaa-4bbb-8ccc-000000000001"
 FORK = "22222222-aaaa-4bbb-8ccc-000000000002"

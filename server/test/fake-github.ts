@@ -37,7 +37,7 @@ export class FakeGitHub {
   config(): GitHubAppConfig {
     return {
       appId: APP_ID,
-      slug: "surrender-test",
+      slug: "pittari-test",
       clientId: "Iv1.test",
       clientSecret: CLIENT_SECRET,
       privateKey: PRIVATE_KEY,

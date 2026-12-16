@@ -9,851 +9,833 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import {
+  CLAIM_TTL_MS,
   DEMO_GOOGLE_EMAIL,
-  demoInstallationId,
   MockBackend,
-  SELLER_SHARE,
-  USD_PER_MILLION_TOKENS,
+  resetMockState,
+  STATE_KEY,
 } from "../api/mockBackend";
-import { api } from "../api";
-import type { Listing, SurrenderApi } from "../api/types";
-import { formatUsd, formatUsdRange } from "../lib/money";
-import { POLICY_DOCUMENTS, POLICY_VERSIONS } from "../legal/policies";
+import { readTaskCard, readTaskCards } from "../api/taskCard";
+import type { TaskCard as Card } from "../api/types";
 import { AppRoutes } from "../App";
+import { criteriaCount, TaskCard } from "../components/TaskCard";
 import { BOUNTIES } from "../data/bounties";
+import { DEMO_CARDS } from "../data/demoCards";
 import { DATA_TYPES, INDUSTRIES } from "../data/quoteRequest";
+import { POLICY_DOCUMENTS, POLICY_VERSIONS } from "../legal/policies";
+import { AGENT_PROMPT, INSTALL_COMMAND } from "../lib/cli";
+import { formatUsd } from "../lib/money";
+import { SCORE_LABELS } from "../lib/scores";
+import { FAQS } from "../pages/FaqPage";
+import { formatUsdRange } from "../lib/money";
 import { QUOTE_REQUESTED } from "../pages/HowItWorksPage";
-import { BOUNTIES_INTRO } from "../pages/HomePage";
-import {
-  AGENT_PROMPT,
-  UPLOAD_COMMAND,
-  UPLOAD_WARNING,
-} from "../pages/StartPage";
 
 const POLICIES = {
   usageAgreementVersion: POLICY_VERSIONS.usageAgreement,
   privacyPolicyVersion: POLICY_VERSIONS.privacyPolicy,
   sellerLicensingVersion: POLICY_VERSIONS.sellerLicensing,
-  ownershipAttestation: true,
 };
 
-/** An upload with repos in two GitHub accounts, in the link the way the CLI encodes it. */
-const TWO_ACCOUNTS = btoa(
-  JSON.stringify({
-    listingId: "lst_two",
-    sessionCount: 3,
-    projects: ["example-org/api", "example-org/web", "sam/notes"].map(
-      (name) => ({
-        id: name,
-        name,
-        remote: `github.com/${name}`,
-        onGitHub: true,
-        sessionCount: 1,
-        tokenCount: 1_000_000,
-      }),
-    ),
-  }),
-);
+const PASSWORD = "password123";
+const [OFFLINE_SYNC, RATE_LIMITER] = DEMO_CARDS;
 
-const TWO_ACCOUNTS_AGAIN = btoa(
-  atob(TWO_ACCOUNTS).replace("lst_two", "lst_again"),
-);
+/** The JSON a `pittari continue --local-preview` link carries after `#cards=`. */
+const fragment = (body: unknown) =>
+  btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(body))))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 
-const connectedNames = (listing: Listing) =>
-  listing.projects.filter((p) => p.connected).map((p) => p.name);
-
-async function claimedListing(
+/** A signed-in account that has seen how it works and accepted the agreements. */
+async function account(
   backend: MockBackend,
-  token: string,
-  email = "jordan@example.com",
-  summary?: string,
+  email = "sam@example.com",
+  username = "sam-rivera",
 ) {
-  await backend.getClaimListing(token, summary);
-  await backend.register({
-    name: "Jordan Kim",
-    email,
-    password: "password123",
-  });
-  return backend.attachClaimToCurrentUser(token);
-}
-
-const install = (listingId: string, repoFingerprints: string[]) => ({
-  installationId: demoInstallationId(repoFingerprints),
-  setupAction: "install",
-  state: listingId,
-  code: null,
-});
-
-/** A listing taken all the way to built tasks. */
-async function readyListing(
-  backend: MockBackend,
-  token: string,
-  email?: string,
-) {
-  const claimed = await claimedListing(backend, token, email);
-  await backend.acceptPolicies(POLICIES);
+  await backend.register({ username, email, password: PASSWORD });
   await backend.completeTutorial();
-  const fp = claimed.projects.find((r) => r.onGitHub)!.id;
-  await backend.completeGitHubInstall(install(claimed.id, [fp]));
-  await backend.startProcessing(claimed.id);
-  return { listing: await backend.simulateProcessingComplete(claimed.id) };
+  return backend.acceptPolicies(POLICIES);
 }
+
+/** What the CLI and a claim link do: upload cards, then add them to the signed-in account. */
+async function addCards(backend: MockBackend, cards: Card[] = DEMO_CARDS) {
+  const { claimToken } = await backend.uploadCards({ cards });
+  await backend.attachCardClaim(claimToken);
+  return claimToken;
+}
+
+const titles = (cards: Card[]) => cards.map((card) => card.task.title);
+
+describe("task cards", () => {
+  it("has 4 to 6 demo cards that follow every rule, from several agents", () => {
+    expect(DEMO_CARDS.length).toBeGreaterThanOrEqual(4);
+    expect(DEMO_CARDS.length).toBeLessThanOrEqual(6);
+    for (const card of DEMO_CARDS) expect(readTaskCard(card)).toEqual(card);
+    expect(new Set(DEMO_CARDS.map((card) => card.id)).size).toBe(
+      DEMO_CARDS.length,
+    );
+    expect(new Set(DEMO_CARDS.map((card) => card.agent.harnessName))).toEqual(
+      new Set(["Claude Code", "Codex", "hermes"]),
+    );
+    expect(new Set(DEMO_CARDS.map((card) => card.agent.modelName))).toEqual(
+      new Set(["Opus 5.5", "GPT-6.2 Astra", "GLM-5.4"]),
+    );
+    expect(DEMO_CARDS.every((card) => card.verified === false)).toBe(true);
+  });
+
+  it("refuses a card that breaks a rule", () => {
+    const broken: Array<(card: Card) => unknown> = [
+      (card) => ({ ...card, schema: "pittari.task-definition/1" }),
+      // The format from before it was renamed.
+      (card) => ({ ...card, schema: "pittari.task-card/1" }),
+      (card) => ({ ...card, id: "tc_123" }),
+      (card) => ({ ...card, id: card.id.toUpperCase() }),
+      (card) => ({ ...card, createdAt: "yesterday" }),
+      (card) => ({ ...card, task: { ...card.task, title: "" } }),
+      (card) => ({ ...card, task: { ...card.task, title: "x".repeat(81) } }),
+      (card) => ({ ...card, task: { ...card.task, summary: "x".repeat(241) } }),
+      (card) => ({ ...card, task: { ...card.task, category: "chore" } }),
+      (card) => ({
+        ...card,
+        task: { ...card.task, languages: ["Go", "Rust", "C", "Zig"] },
+      }),
+      (card) => ({ ...card, task: { ...card.task, completed: "yes" } }),
+      (card) => ({
+        ...card,
+        task: { ...card.task, acceptanceCriteria: undefined },
+      }),
+      (card) => ({
+        ...card,
+        task: { ...card.task, acceptanceCriteria: "It works" },
+      }),
+      (card) => ({
+        ...card,
+        task: { ...card.task, acceptanceCriteria: Array(13).fill("It works") },
+      }),
+      (card) => ({
+        ...card,
+        task: { ...card.task, acceptanceCriteria: ["It works", ""] },
+      }),
+      (card) => ({
+        ...card,
+        task: { ...card.task, acceptanceCriteria: ["x".repeat(161)] },
+      }),
+      (card) => ({ ...card, agent: { ...card.agent, harnessName: "" } }),
+      (card) => ({ ...card, work: { ...card.work, linesAdded: -1 } }),
+      (card) => ({ ...card, work: { ...card.work, commits: 1.5 } }),
+      (card) => ({ ...card, work: { ...card.work, month: "2026-13" } }),
+      (card) => ({ ...card, scores: { ...card.scores, frontierScore: 101 } }),
+      (card) => ({ ...card, scores: { ...card.scores, difficulty: "60" } }),
+      (card) => ({ ...card, scores: { ...card.scores, hours: -1 } }),
+      (card) => ({ ...card, scores: { ...card.scores, hours: "8" } }),
+      (card) => ({ ...card, scores: { ...card.scores, completeness: 101 } }),
+      (card) => ({
+        ...card,
+        scores: { ...card.scores, verifiability: undefined },
+      }),
+      (card) => ({ ...card, rubric: undefined }),
+      (card) => ({
+        ...card,
+        rubric: { ...card.rubric, version: "has spaces" },
+      }),
+      (card) => ({
+        ...card,
+        rubric: { ...card.rubric, answers: { "Not An Id": true } },
+      }),
+      (card) => ({
+        ...card,
+        rubric: { ...card.rubric, answers: { solved: "yes" } },
+      }),
+      // A score under the name it had before the rename doesn't count.
+      (card) => ({
+        ...card,
+        scores: { ...card.scores, frontier: 68, frontierScore: undefined },
+      }),
+      (card) => ({ ...card, counts: { ...card.counts, missedBugs: -2 } }),
+      (card) => ({ ...card, estimate: { lowUsd: 300, highUsd: 270 } }),
+      (card) => ({ ...card, estimate: { lowUsd: 75.5, highUsd: 270 } }),
+      (card) => ({ ...card, fingerprint: card.fingerprint.slice(1) }),
+      (card) => ({ ...card, fingerprint: "g".repeat(64) }),
+      (card) => ({ ...card, scores: undefined }),
+      () => null,
+      () => "card",
+    ];
+    for (const [i, breakIt] of broken.entries())
+      expect(() => readTaskCard(breakIt(OFFLINE_SYNC)), String(i)).toThrow();
+  });
+
+  it("keeps only the listed fields, and never takes a card's word that it is verified", () => {
+    const sent = {
+      ...OFFLINE_SYNC,
+      verified: true,
+      sessionText: "user: fix it",
+      task: { ...OFFLINE_SYNC.task, approach: "Used a CRDT" },
+    };
+    expect(readTaskCard(sent)).toEqual(OFFLINE_SYNC);
+    // With no summary, no criteria and nothing known about completion it still counts.
+    const bare = {
+      ...OFFLINE_SYNC,
+      task: {
+        ...OFFLINE_SYNC.task,
+        summary: "",
+        languages: [],
+        completed: null,
+        acceptanceCriteria: [],
+      },
+    };
+    expect(readTaskCard(bare)).toEqual(bare);
+    // The bounty a task matched is kept by id and title, and nothing else of it.
+    const matched = {
+      ...OFFLINE_SYNC,
+      bounty: { id: "embedded_firmware", title: "Embedded firmware" },
+    };
+    expect(
+      readTaskCard({ ...matched, bounty: { ...matched.bounty, ask: "x" } }),
+    ).toEqual(matched);
+    for (const bounty of [
+      "firmware",
+      { id: "Not An Id", title: "x" },
+      { id: "firmware" },
+    ])
+      expect(() => readTaskCard({ ...OFFLINE_SYNC, bounty })).toThrow();
+    const most = {
+      ...OFFLINE_SYNC,
+      task: {
+        ...OFFLINE_SYNC.task,
+        acceptanceCriteria: Array(12).fill("x".repeat(160)),
+      },
+    };
+    expect(readTaskCard(most)).toEqual(most);
+  });
+
+  it("takes 1 to 20 cards at a time", () => {
+    const many = (count: number) => ({
+      cards: Array.from({ length: count }, () => OFFLINE_SYNC),
+    });
+    expect(() => readTaskCards(many(0))).toThrow(
+      "Send 1 to 20 task definitions.",
+    );
+    expect(() => readTaskCards(many(21))).toThrow(
+      "Send 1 to 20 task definitions.",
+    );
+    expect(() => readTaskCards({})).toThrow();
+    expect(() => readTaskCards(null)).toThrow();
+    expect(readTaskCards(many(20))).toHaveLength(20);
+  });
+
+  it("draws the full card as the contract lays it out", () => {
+    render(<TaskCard card={OFFLINE_SYNC} />);
+    const card = screen.getByRole("article", {
+      name: "Add offline sync to a mobile notes app",
+    });
+    // Exactly as the contract writes it, spacing included.
+    expect(card.textContent).toContain(
+      "+1,840  −312  ·  27 files  ·  6 commits",
+    );
+    // Lines added are green and lines removed are red.
+    expect(within(card).getByText("+1,840")).toHaveClass("text-ok");
+    expect(within(card).getByText("−312")).toHaveClass("text-bad");
+    // Only the languages: the category stays in the data.
+    expect(
+      within(card).getByText("TypeScript").parentElement,
+    ).toHaveTextContent(/^TypeScript · Swift$/);
+    expect(OFFLINE_SYNC.task.category).toBe("feature");
+    expect(card.textContent).not.toMatch(/feature/i);
+    const lines = [
+      "Claude Code · Opus 5.5",
+      "Self-reported",
+      "Add offline sync to a mobile notes app",
+      OFFLINE_SYNC.task.summary,
+      "68",
+      "FrontierScore",
+      "Estimated value",
+      "$80 - $280",
+      "pittari.com",
+    ];
+    for (const line of lines)
+      expect(within(card).getByText(line)).toBeInTheDocument();
+    expect(
+      within(card).getByRole("img", { name: "Pittari" }),
+    ).toBeInTheDocument();
+    for (const [label, value] of [
+      ["Difficulty", "72"],
+      ["Spec clarity", "64"],
+      ["Expert time", "25 h"],
+      ["Verifiability", "88"],
+      ["Completeness", "75"],
+    ]) {
+      const bar = within(card).getByText(label).parentElement!;
+      expect(bar).toHaveTextContent(`${label}${value}`);
+    }
+    // It never shows the fingerprint, how the task went, or the rubric behind the scores.
+    expect(card.textContent).not.toContain(OFFLINE_SYNC.fingerprint);
+    expect(card.textContent).not.toMatch(
+      /correction|interruption|missed|scope|rubric|2026-12-15/i,
+    );
+    expect(within(card).queryByText("87")).not.toBeInTheDocument();
+    // The criteria are listed under it on its page, not drawn on it.
+    expect(card.textContent).not.toMatch(/acceptance/i);
+    // Every score has one name, kept in one place.
+    expect(SCORE_LABELS).toEqual({
+      frontierScore: "FrontierScore",
+      difficulty: "Difficulty",
+      specClarity: "Spec clarity",
+      hours: "Expert time",
+      verifiability: "Verifiability",
+      completeness: "Completeness",
+    });
+  });
+
+  it("marks a verified card, counts one file as one file, and always shows a range", () => {
+    const card: Card = {
+      ...OFFLINE_SYNC,
+      verified: true,
+      work: { ...OFFLINE_SYNC.work, filesTouched: 1, commits: 1 },
+      estimate: { lowUsd: 50, highUsd: 50 },
+    };
+    render(<TaskCard card={card} size="compact" note="2 requests" />);
+    expect(screen.getByText("Verified")).toBeInTheDocument();
+    expect(screen.queryByText("Self-reported")).not.toBeInTheDocument();
+    // A row in a list only counts the acceptance criteria.
+    expect(screen.getByRole("article").textContent).toContain(
+      "+1,840  −312  ·  1 file  ·  1 commit  ·  5 acceptance criteria",
+    );
+    expect(screen.getByText("+1,840")).toHaveClass("text-ok");
+    expect(screen.getByText("−312")).toHaveClass("text-bad");
+    expect(
+      screen.queryByText(card.task.acceptanceCriteria[0]),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("article").textContent).not.toMatch(/feature/i);
+    expect(criteriaCount(1)).toBe("1 acceptance criterion");
+    expect(screen.getByText("$50 - $50")).toBeInTheDocument();
+    expect(screen.getByText("Estimated value")).toBeInTheDocument();
+    expect(screen.getByText("2 requests")).toBeInTheDocument();
+    // A row in a list leaves out the summary and the footer.
+    expect(screen.queryByText(card.task.summary)).not.toBeInTheDocument();
+    expect(screen.queryByText("pittari.com")).not.toBeInTheDocument();
+
+    // With no criteria, the row says nothing about them.
+    cleanup();
+    const none = { ...card, task: { ...card.task, acceptanceCriteria: [] } };
+    render(<TaskCard card={none} size="compact" />);
+    expect(screen.getByRole("article").textContent).not.toMatch(/acceptance/i);
+  });
+});
 
 describe("mock backend", () => {
   beforeEach(() => {
     localStorage.clear();
   });
 
-  it("only takes a bounty submission of the seller's own task", async () => {
+  it("gives uploaded cards to the account that claims them, newest first", async () => {
+    const backend = new MockBackend();
+    const { claimToken, claimUrl, cardIds } = await backend.uploadCards({
+      cards: DEMO_CARDS,
+    });
+    expect(claimToken).toMatch(/^ccl_/);
+    expect(claimUrl).toBe(`${window.location.origin}/claim/${claimToken}`);
+    expect(cardIds).toEqual(DEMO_CARDS.map((card) => card.id));
+    // Anyone with the link can look before anyone has signed in.
+    expect(await backend.getCardClaim(claimToken)).toEqual({
+      cards: DEMO_CARDS,
+    });
+    await expect(backend.attachCardClaim(claimToken)).rejects.toThrow(
+      "Sign in first.",
+    );
+    // Nobody owns them yet, so they have no public page.
+    await expect(backend.getPublicCard(cardIds[0])).rejects.toThrow(
+      "Task definition not found.",
+    );
+
+    const sam = await account(backend);
+    expect(sam.profileId).toBeTruthy();
+    expect(sam.profileId).not.toContain("sam");
+    expect(await backend.listMyCards()).toEqual([]);
+    expect(await backend.attachCardClaim(claimToken)).toEqual(DEMO_CARDS);
+    const mine = await backend.listMyCards();
+    expect(titles(mine)).toEqual(titles(DEMO_CARDS));
+    for (const card of mine) {
+      expect(card.requestCount).toBe(0);
+      expect(Date.parse(card.uploadedAt)).not.toBeNaN();
+    }
+    // A link works once: from here on it has expired, for the account that used it too.
+    expect(await backend.getCardClaim(claimToken)).toBeNull();
+    // The same account sending it again (a retry) changes nothing.
+    await backend.attachCardClaim(claimToken);
+    expect(await backend.listMyCards()).toHaveLength(DEMO_CARDS.length);
+
+    // Another account can't take them, by this link or by uploading the same card.
+    await backend.logout();
+    expect(await backend.getCardClaim(claimToken)).toBeNull();
+    await account(backend, "jordan@example.com", "jordan-kim");
+    await expect(backend.attachCardClaim(claimToken)).rejects.toThrow(
+      "This link has expired.",
+    );
+    const again = await backend.uploadCards({ cards: [OFFLINE_SYNC] });
+    await expect(backend.attachCardClaim(again.claimToken)).rejects.toThrow(
+      "These task definitions are already on another profile.",
+    );
+    expect(await backend.listMyCards()).toEqual([]);
+    await expect(backend.attachCardClaim("ccl_nobody_made")).rejects.toThrow(
+      "This link doesn't work.",
+    );
+  });
+
+  it("starts over with no demo data when reset", async () => {
+    const backend = new MockBackend();
+    await account(backend);
+    await addCards(backend, [OFFLINE_SYNC]);
+    sessionStorage.setItem("pittari_after_sign_in", "/claim/ccl_made_up");
+    resetMockState();
+    expect(localStorage.getItem(STATE_KEY)).toBeNull();
+    expect(sessionStorage.getItem("pittari_after_sign_in")).toBeNull();
+    expect(await new MockBackend().getCurrentUser()).toBeNull();
+  });
+
+  it("keeps a link nobody has used for 7 days, then expires it", async () => {
+    const backend = new MockBackend();
+    const { claimToken } = await backend.uploadCards({ cards: [OFFLINE_SYNC] });
+    const age = (ms: number) => {
+      const saved = JSON.parse(localStorage.getItem(STATE_KEY)!);
+      saved.claims[claimToken].createdAt = new Date(
+        Date.now() - ms,
+      ).toISOString();
+      localStorage.setItem(STATE_KEY, JSON.stringify(saved));
+    };
+    await account(backend);
+
+    // Opened any number of times without an account, it stays good until the 7 days are up.
+    age(CLAIM_TTL_MS - 60_000);
+    expect(await backend.getCardClaim(claimToken)).toEqual({
+      cards: [OFFLINE_SYNC],
+    });
+    expect(await backend.getCardClaim(claimToken)).not.toBeNull();
+
+    age(CLAIM_TTL_MS + 1000);
+    expect(await backend.getCardClaim(claimToken)).toBeNull();
+    await expect(backend.attachCardClaim(claimToken)).rejects.toThrow(
+      "This link has expired.",
+    );
+    expect(await backend.listMyCards()).toEqual([]);
+  });
+
+  it("replaces a card the account already has, and keeps its requests", async () => {
+    const backend = new MockBackend();
+    await account(backend);
+    await addCards(backend, [OFFLINE_SYNC, RATE_LIMITER]);
+    await backend.sendCardRequest(OFFLINE_SYNC.id, {
+      name: "Ada",
+      email: "ada@lab.example",
+      message: "We'd like this one.",
+    });
+    const retitled = {
+      ...OFFLINE_SYNC,
+      task: { ...OFFLINE_SYNC.task, title: "Add offline sync" },
+    };
+    await addCards(backend, [retitled]);
+    const mine = await backend.listMyCards();
+    expect(titles(mine)).toEqual(["Add offline sync", RATE_LIMITER.task.title]);
+    expect(mine[0].requestCount).toBe(1);
+  });
+
+  it("shows a card and a profile to anyone, and a card's requests only to its owner", async () => {
+    const backend = new MockBackend();
+    const sam = await account(backend);
+    await addCards(backend);
+    await backend.logout();
+
+    const owner = { profileId: sam.profileId, username: "sam-rivera" };
+    expect(await backend.getPublicCard(RATE_LIMITER.id)).toEqual({
+      card: RATE_LIMITER,
+      owner,
+    });
+    expect(await backend.getPublicProfile(sam.profileId)).toEqual({
+      ...owner,
+      cards: DEMO_CARDS,
+    });
+    // Nothing public carries an email address.
+    expect(
+      JSON.stringify(await backend.getPublicProfile(sam.profileId)),
+    ).not.toContain("@");
+    await expect(backend.getPublicProfile("p_nobody")).rejects.toThrow(
+      "Profile not found.",
+    );
+    await expect(backend.getPublicProfile(sam.id)).rejects.toThrow();
+
+    const request = {
+      name: " Ada Park ",
+      email: "ada@lab.example",
+      message: "Can we license this task?",
+    };
+    for (const bad of [
+      { ...request, name: " " },
+      { ...request, email: "ada" },
+      { ...request, message: "" },
+    ])
+      await expect(
+        backend.sendCardRequest(RATE_LIMITER.id, bad),
+      ).rejects.toThrow("Enter your name, email and a message.");
+    await expect(
+      backend.sendCardRequest("tc_000000000000000000000000", request),
+    ).rejects.toThrow("Task definition not found.");
+    await backend.sendCardRequest(RATE_LIMITER.id, request);
+    await backend.sendCardRequest(RATE_LIMITER.id, {
+      ...request,
+      name: "Bo",
+    });
+
+    // Signed out, and signed in as someone else, the requests can't be read.
+    await expect(backend.listCardRequests(RATE_LIMITER.id)).rejects.toThrow();
+    await account(backend, "jordan@example.com", "jordan-kim");
+    await expect(backend.listCardRequests(RATE_LIMITER.id)).rejects.toThrow(
+      "Task definition not found.",
+    );
+    await expect(backend.deleteCard(RATE_LIMITER.id)).rejects.toThrow(
+      "Task definition not found.",
+    );
+    await backend.logout();
+
+    await backend.login({ email: "sam@example.com", password: PASSWORD });
+    const requests = await backend.listCardRequests(RATE_LIMITER.id);
+    expect(requests.map((r) => r.name)).toEqual(["Bo", "Ada Park"]);
+    expect(requests[1]).toEqual({
+      id: expect.stringMatching(/^req_/),
+      name: "Ada Park",
+      email: "ada@lab.example",
+      message: "Can we license this task?",
+      createdAt: expect.any(String),
+    });
+    const counts = (await backend.listMyCards()).map((c) => c.requestCount);
+    expect(counts).toEqual([0, 2, 0, 0, 0]);
+  });
+
+  it("deletes a card with its requests and its bounty submission", async () => {
+    const backend = new MockBackend();
+    await account(backend);
+    await addCards(backend);
+    const bountyId = BOUNTIES[0].id;
+    await backend.sendCardRequest(OFFLINE_SYNC.id, {
+      name: "Ada",
+      email: "ada@lab.example",
+      message: "Hello",
+    });
+    await backend.submitBountyCard(bountyId, OFFLINE_SYNC.id);
+
+    await backend.deleteCard(OFFLINE_SYNC.id);
+    expect(titles(await backend.listMyCards())).toEqual(
+      titles(DEMO_CARDS.slice(1)),
+    );
+    await expect(backend.getPublicCard(OFFLINE_SYNC.id)).rejects.toThrow();
+    await expect(backend.listCardRequests(OFFLINE_SYNC.id)).rejects.toThrow();
+    expect((await backend.getBounty(bountyId)).submission).toBeNull();
+    const saved = JSON.parse(localStorage.getItem(STATE_KEY)!);
+    expect(saved.requests).toEqual({});
+  });
+
+  it("deletes an account and everything in it, and nobody else's", async () => {
+    const backend = new MockBackend();
+    const jordan = await account(backend, "jordan@example.com", "jordan-kim");
+    await addCards(backend, [RATE_LIMITER]);
+    await backend.logout();
+    const sam = await account(backend);
+    await addCards(backend, [OFFLINE_SYNC]);
+    await backend.submitBountyCard(BOUNTIES[0].id, OFFLINE_SYNC.id);
+
+    const receipt = await backend.deleteAccount();
+    expect(receipt.receiptId).toMatch(/^del_/);
+    expect(await backend.getCurrentUser()).toBeNull();
+    await expect(
+      backend.login({ email: "sam@example.com", password: PASSWORD }),
+    ).rejects.toThrow();
+    await expect(backend.getPublicProfile(sam.profileId)).rejects.toThrow();
+    await expect(backend.getPublicCard(OFFLINE_SYNC.id)).rejects.toThrow();
+    expect(
+      (await backend.getPublicProfile(jordan.profileId)).cards,
+    ).toHaveLength(1);
+    const saved = localStorage.getItem(STATE_KEY)!;
+    expect(saved).not.toContain("sam@example.com");
+    expect(saved).not.toContain(OFFLINE_SYNC.id);
+  });
+
+  it("carries demo data saved under the app's old name over once", async () => {
+    const before = new MockBackend();
+    const sam = await account(before);
+    const saved = localStorage.getItem(STATE_KEY)!;
+    localStorage.clear();
+    localStorage.setItem("surrender_mock_state_v3", saved);
+
+    const backend = new MockBackend();
+    expect((await backend.getCurrentUser())?.id).toBe(sam.id);
+    expect(localStorage.getItem("surrender_mock_state_v3")).toBeNull();
+    expect(localStorage.getItem(STATE_KEY)).toContain("sam@example.com");
+  });
+
+  it("only takes a bounty submission of the person's own card", async () => {
     const backend = new MockBackend();
     const bountyId = BOUNTIES[0].id;
-    const { listing: theirs } = await readyListing(backend, "clm_theirs");
+    await account(backend, "jordan@example.com", "jordan-kim");
+    await addCards(backend, [OFFLINE_SYNC]);
     await backend.logout();
-    const { listing: mine } = await readyListing(
-      backend,
-      "clm_mine",
-      "sam@example.com",
-    );
+    await account(backend);
+    const mine = DEMO_CARDS.slice(1);
+    await addCards(backend, mine);
 
     await expect(
-      backend.submitBountyTask(bountyId, theirs.tasks[0].id),
-    ).rejects.toThrow("Choose one of your tasks.");
+      backend.submitBountyCard(bountyId, OFFLINE_SYNC.id),
+    ).rejects.toThrow("Choose one of your task definitions.");
     await expect(
-      backend.submitBountyTask("no-such-bounty", mine.tasks[0].id),
+      backend.submitBountyCard("no-such-bounty", mine[0].id),
     ).rejects.toThrow("Bounty not found.");
 
-    const submitted = await backend.submitBountyTask(
-      bountyId,
-      mine.tasks[1].id,
-    );
-    expect(submitted.submission?.taskTitle).toBe(mine.tasks[1].title);
+    const submitted = await backend.submitBountyCard(bountyId, mine[1].id);
+    expect(submitted.submission?.cardTitle).toBe(mine[1].task.title);
     // A second pick replaces the first while it is in review.
-    await backend.submitBountyTask(bountyId, mine.tasks[2].id);
-    expect((await backend.getBounty(bountyId)).submission?.taskId).toBe(
-      mine.tasks[2].id,
-    );
-    // Other bounties, and other sellers, see nothing of it.
+    await backend.submitBountyCard(bountyId, mine[2].id);
+    expect((await backend.getBounty(bountyId)).submission).toEqual({
+      cardId: mine[2].id,
+      cardTitle: mine[2].task.title,
+      status: "in_review",
+      submittedAt: expect.any(String),
+    });
+    // Other bounties, and other people, see nothing of it.
     expect((await backend.getBounty(BOUNTIES[1].id)).submission).toBeNull();
     await backend.logout();
-    await backend.login({
-      email: "jordan@example.com",
-      password: "password123",
-    });
+    await backend.login({ email: "jordan@example.com", password: PASSWORD });
     expect((await backend.getBounty(bountyId)).submission).toBeNull();
     await backend.logout();
-    await backend.login({ email: "sam@example.com", password: "password123" });
-
-    // Deleting the project its task came from takes the submission with it.
-    const source = mine.tasks.find((t) => t.id === mine.tasks[2].id)!;
-    await backend.deleteProject(source.projectId);
-    expect((await backend.getBounty(bountyId)).submission).toBeNull();
+    await backend.login({ email: "sam@example.com", password: PASSWORD });
+    await backend.withdrawBountySubmission(bountyId);
     expect(
       (await backend.listBounties()).every((b) => b.submission === null),
     ).toBe(true);
   });
 
-  it("takes a seller from claim to a ready listing", async () => {
+  it("gives each account a username nobody else has", async () => {
     const backend = new MockBackend();
-    const unclaimed = await backend.getClaimListing("clm_test_1");
-    expect(unclaimed.status).toBe("unclaimed");
-
-    const claimed = await claimedListing(backend, "clm_test_1");
-    expect(claimed.status).toBe("pending_repos");
-
-    // GitHub cannot be connected before the agreements are accepted
-    await expect(backend.getGitHubInstallUrl(claimed.id)).rejects.toThrow(
-      /agreements/,
-    );
-    await expect(
-      backend.completeGitHubInstall(install(claimed.id, [])),
-    ).rejects.toThrow(/agreements/);
-
-    // Both are kept on the account, not on the upload.
-    expect((await backend.completeTutorial()).tutorialCompletedAt).toBeTruthy();
-    expect((await backend.acceptPolicies(POLICIES)).policiesAccepted).toEqual(
-      expect.objectContaining(POLICIES),
-    );
-    expect((await backend.getCurrentUser())?.policiesAccepted).not.toBeNull();
-
-    // Nothing to process until a repo is connected
-    await expect(backend.startProcessing(claimed.id)).rejects.toThrow(
-      /Connect at least 1 repo/,
-    );
-
-    const [first, second] = claimed.projects;
-    const connected = await backend.completeGitHubInstall(
-      install(claimed.id, [first.id, second.id]),
-    );
-    expect(
-      connected.projects.filter((r) => r.connected).map((r) => r.name),
-    ).toEqual([first.name, second.name]);
-
-    const processing = await backend.startProcessing(claimed.id);
-    expect(processing.status).toBe("processing");
-
-    const ready = await backend.simulateProcessingComplete(claimed.id);
-    expect(ready.status).toBe("ready");
-    expect(ready.tasks.length).toBeGreaterThanOrEqual(3);
-    expect(ready.buyerSamples.length).toBeGreaterThanOrEqual(2);
-    // Nothing is listed until the seller lists it, one task at a time
-    expect(ready.tasks.every((t) => t.listed === false)).toBe(true);
-    const one = ready.tasks[1];
-    const listed = await backend.setTaskListed(ready.id, one.id, true);
-    expect(listed.tasks.filter((t) => t.listed).map((t) => t.id)).toEqual([
-      one.id,
-    ]);
-    expect(
-      (await backend.setTaskListed(ready.id, one.id, false)).tasks.some(
-        (t) => t.listed,
-      ),
-    ).toBe(false);
-    await expect(
-      backend.setTaskListed(ready.id, "tsk_missing", true),
-    ).rejects.toThrow(/doesn't exist/);
-  });
-
-  it("deletes one project at a time, from every upload that holds it", async () => {
-    const backend = new MockBackend();
-    const claimed = await claimedListing(backend, "clm_first_up");
-    await backend.acceptPolicies(POLICIES);
-    const [a, b, , , folder] = claimed.projects;
-    await backend.completeGitHubInstall(install(claimed.id, [a.id, b.id]));
-    await backend.startProcessing(claimed.id);
-    const ready = await backend.simulateProcessingComplete(claimed.id);
-    await backend.getClaimListing("clm_second_up");
-    const again = await backend.attachClaimToCurrentUser("clm_second_up");
-
-    expect((await backend.deleteProject(a.id)).receiptId).toMatch(/^del_/);
-    const left = await backend.getListing(ready.id);
-    expect(left.projects.map((p) => p.id)).not.toContain(a.id);
-    expect(left.sessionCount).toBe(ready.sessionCount - a.sessionCount);
-    // Only its own tasks go, and the estimate follows.
-    expect(left.tasks).toEqual(ready.tasks.filter((t) => t.projectId === b.id));
-    expect(left.tasks.length).toBeGreaterThan(0);
-    expect(
-      left.buyerSamples.every((x) => left.tasks.some((t) => t.id === x.taskId)),
-    ).toBe(true);
-    expect(left.estimate.highUsd).toBeLessThan(ready.estimate.highUsd);
-    const other = await backend.getListing(again.id);
-    expect(other.projects.map((p) => p.id)).not.toContain(a.id);
-
-    // A folder with no repo attached is a project like any other.
-    expect(folder.remote).toBeNull();
-    await backend.deleteProject(folder.id);
-
-    // With the last connected one gone, it is back to choosing repos.
-    await backend.deleteProject(b.id);
-    const reset = await backend.getListing(ready.id);
-    expect(reset.tasks).toEqual([]);
-    expect(reset.status).toBe("pending_repos");
-
-    // An upload with nothing left in it goes too.
-    for (const project of reset.projects)
-      await backend.deleteProject(project.id);
-    expect(await backend.listMyListings()).toEqual([]);
-    await expect(backend.deleteProject(a.id)).rejects.toThrow(/not found/);
-  });
-
-  it("deletes an account and everything in it, and nobody else's", async () => {
-    const backend = new MockBackend();
-    const { listing: theirs } = await readyListing(backend, "clm_theirs");
+    expect(await backend.checkUsername("sam")).toEqual({ available: true });
+    const sam = await backend.register({
+      username: " Sam ",
+      email: "sam@example.com",
+      password: PASSWORD,
+    });
+    // Kept in lowercase, and compared that way.
+    expect(sam.username).toBe("sam");
+    for (const taken of ["sam", "SAM", " sam "])
+      expect(await backend.checkUsername(taken)).toEqual({ available: false });
+    // One that breaks the rules is never free.
+    for (const bad of ["ab", "-sam", "sam lee", "sam_lee", "x".repeat(21), ""])
+      expect(await backend.checkUsername(bad)).toEqual({ available: false });
+    for (const fine of ["kim", "9-lives", "a".repeat(20)])
+      expect(await backend.checkUsername(fine)).toEqual({ available: true });
     await backend.logout();
-    const { listing: mine } = await readyListing(
-      backend,
-      "clm_mine",
-      "sam@example.com",
-    );
-    await backend.submitBountyTask(BOUNTIES[0].id, mine.tasks[0].id);
 
-    expect((await backend.deleteAccount()).receiptId).toMatch(/^del_/);
+    const signUp = (username: string) =>
+      backend.register({
+        username,
+        email: "kim@example.com",
+        password: PASSWORD,
+      });
+    await expect(signUp("Sam")).rejects.toThrow("That username is taken.");
+    await expect(signUp("k")).rejects.toThrow(
+      "Use 3 to 20 lowercase letters, numbers or hyphens for your username.",
+    );
     expect(await backend.getCurrentUser()).toBeNull();
-    const saved = localStorage.getItem("surrender_mock_state_v2")!;
-    expect(saved).not.toContain("sam@example.com");
-    expect(saved).not.toContain(mine.id);
-    await expect(
-      backend.login({ email: "sam@example.com", password: "password123" }),
-    ).rejects.toThrow();
-    await expect(backend.deleteAccount()).rejects.toThrow("Sign in first.");
-
-    await backend.login({
-      email: "jordan@example.com",
-      password: "password123",
-    });
-    expect((await backend.getListing(theirs.id)).tasks).toHaveLength(5);
+    expect((await signUp("kim")).username).toBe("kim");
   });
 
-  it("estimates a range from connected projects only, and never tells the browser the rate", async () => {
+  it("lets an account with no username choose one, once", async () => {
     const backend = new MockBackend();
-    const listing = await claimedListing(backend, "clm_estimate");
-    expect(listing).not.toHaveProperty("usdPerMillionTokens");
-    const rate = (tokens: number) =>
-      (tokens * USD_PER_MILLION_TOKENS) / 1_000_000;
-    const near = (amount: number) => Math.round(amount / 5) * 5;
-    for (const project of listing.projects)
-      expect(project).not.toHaveProperty("estimate");
-
-    // Before GitHub is connected: every project that could be connected
-    const onGitHub = listing.projects.filter((r) => r.onGitHub);
-    expect(onGitHub.length).toBeLessThan(listing.projects.length);
-    expect(listing.tokenCount).toBe(
-      onGitHub.reduce((sum, r) => sum + r.tokenCount, 0),
-    );
-    // Earnings are always after surrender.AI's cut, before and after tasks are built.
-    expect(listing.estimate.highUsd).toBe(
-      near(SELLER_SHARE * rate(listing.tokenCount)),
-    );
-
-    await backend.acceptPolicies(POLICIES);
-    const one = await backend.completeGitHubInstall(
-      install(listing.id, [onGitHub[0].id]),
-    );
-    expect(one.tokenCount).toBe(onGitHub[0].tokenCount);
-    expect(one.estimate.highUsd).toBe(
-      near(SELLER_SHARE * rate(onGitHub[0].tokenCount)),
-    );
-
-    await backend.completeTutorial();
-    await backend.startProcessing(listing.id);
-    const ready = await backend.simulateProcessingComplete(listing.id);
-    // Once tasks exist the price sits on each task, and the total comes from them
-    for (const task of ready.tasks)
-      expect(task.estimate.highUsd).toBe(near(rate(task.tokenCount)));
-    expect(ready.estimate.highUsd).toBe(
-      near(
-        SELLER_SHARE *
-          ready.tasks.reduce((sum, t) => sum + t.estimate.highUsd, 0),
-      ),
-    );
-
-    // The low end is conservative: at most a fifth of the high end for a task, a tenth for a total.
-    for (const { lowUsd, highUsd } of ready.tasks.map((t) => t.estimate)) {
-      expect(lowUsd).toBeGreaterThan(0);
-      expect(lowUsd).toBeLessThanOrEqual(highUsd / 5);
-    }
-    for (const { estimate } of [listing, one, ready]) {
-      expect(estimate.lowUsd).toBeGreaterThan(0);
-      expect(estimate.lowUsd).toBeLessThanOrEqual(estimate.highUsd / 10);
-    }
-  });
-
-  it("never connects a repo that is not on GitHub", async () => {
-    const backend = new MockBackend();
-    const listing = await claimedListing(backend, "clm_off_github");
-    await backend.acceptPolicies(POLICIES);
-    const offGitHub = listing.projects.find((r) => !r.onGitHub)!;
-    const after = await backend.completeGitHubInstall(
-      install(
-        listing.id,
-        listing.projects.map((r) => r.id),
-      ),
-    );
-    expect(after.projects.find((r) => r.id === offGitHub.id)?.connected).toBe(
-      false,
-    );
-  });
-
-  it("keeps a listing private to the account that claimed it", async () => {
-    const backend = new MockBackend();
-    const listing = await claimedListing(backend, "clm_private");
+    await account(backend, "sam@example.com", "sam");
     await backend.logout();
-    await expect(backend.getListing(listing.id)).rejects.toThrow();
-
-    await backend.register({
-      name: "Someone Else",
-      email: "other@example.com",
-      password: "password123",
+    await expect(backend.setUsername("kim")).rejects.toThrow("Sign in first.");
+    // Google gives no username.
+    const google = await backend.completeGoogleSignIn({
+      code: "demo",
+      state: null,
     });
-    await expect(backend.getListing(listing.id)).rejects.toThrow();
-    await expect(
-      backend.attachClaimToCurrentUser("clm_private"),
-    ).rejects.toThrow(/another account/);
-    await expect(
-      backend.deleteProject(listing.projects[0].id),
-    ).rejects.toThrow();
-    await expect(
-      backend.completeGitHubInstall(install(listing.id, [])),
-    ).rejects.toThrow();
-  });
-
-  it("rebuilds tasks saved before they listed languages and changed files", async () => {
-    const backend = new MockBackend();
-    const claimed = await claimedListing(backend, "clm_old_tasks");
-    await backend.acceptPolicies(POLICIES);
-    await backend.completeTutorial();
-    const fp = claimed.projects.find((r) => r.onGitHub)!.id;
-    await backend.completeGitHubInstall(install(claimed.id, [fp]));
-    await backend.startProcessing(claimed.id);
-    await backend.simulateProcessingComplete(claimed.id);
-
-    const saved = JSON.parse(localStorage.getItem("surrender_mock_state_v2")!);
-    for (const task of saved.listings[claimed.id].tasks) {
-      task.primaryLanguage = "Rust";
-      delete task.languages;
-      delete task.filesChanged;
-    }
-    localStorage.setItem("surrender_mock_state_v2", JSON.stringify(saved));
-
-    const { tasks } = await new MockBackend().getListing(claimed.id);
-    expect(tasks).toHaveLength(5);
-    for (const task of tasks) {
-      expect(task.languages.length).toBeGreaterThan(0);
-      expect(task.filesChanged.length).toBeGreaterThan(0);
-    }
-  });
-
-  it("keeps agreements and listed tasks saved by the older demo", async () => {
-    const backend = new MockBackend();
-    const { listing } = await readyListing(backend, "clm_older");
-    const saved = JSON.parse(localStorage.getItem("surrender_mock_state_v2")!);
-    const user = Object.values<{
-      user: Record<string, unknown>;
-    }>(saved.users)[0].user;
-    // Agreements and the tutorial sat on the upload, with one switch for every task.
-    saved.listings[listing.id].policiesAccepted = user.policiesAccepted;
-    saved.listings[listing.id].tutorialCompletedAt = user.tutorialCompletedAt;
-    saved.listings[listing.id].allowBuyerSamples = true;
-    delete user.policiesAccepted;
-    delete user.tutorialCompletedAt;
-    for (const task of saved.listings[listing.id].tasks) delete task.listed;
-    localStorage.setItem("surrender_mock_state_v2", JSON.stringify(saved));
-
-    const later = new MockBackend();
-    const me = await later.getCurrentUser();
-    expect(me?.policiesAccepted).toEqual(expect.objectContaining(POLICIES));
-    expect(me?.tutorialCompletedAt).toBeTruthy();
-    const reloaded = await later.getListing(listing.id);
-    expect(reloaded.tasks.every((t) => t.listed)).toBe(true);
-    expect(reloaded).not.toHaveProperty("allowBuyerSamples");
-    expect(reloaded).not.toHaveProperty("policiesAccepted");
-  });
-
-  it("turns repos and single prices saved by the older demo into projects and ranges", async () => {
-    const backend = new MockBackend();
-    const { listing } = await readyListing(backend, "clm_single");
-    const saved = JSON.parse(localStorage.getItem("surrender_mock_state_v2")!);
-    const old = saved.listings[listing.id];
-    const repos = listing.projects.filter((p) => p.remote);
-    old.repos = repos.map((p) => ({
-      repoFingerprint: p.id,
-      displayName: p.name,
-      normalizedRemote: p.remote,
-      onGitHub: p.onGitHub,
-      sessionCount: p.sessionCount,
-      tokenCount: p.tokenCount,
-      connected: p.connected,
-    }));
-    delete old.projects;
-    delete old.estimate;
-    old.estimatedValueUsd = 1248;
-    for (const task of old.tasks) {
-      task.originalRepoName = listing.projects[0].name;
-      task.estimatedValueUsd = 420;
-      delete task.projectId;
-      delete task.estimate;
-    }
-    localStorage.setItem("surrender_mock_state_v2", JSON.stringify(saved));
-
-    const reloaded = await new MockBackend().getListing(listing.id);
-    expect(reloaded.projects.slice(0, -1)).toEqual(repos);
-    // Sessions that ran in no repo had no row before, so they get one that can be deleted.
-    expect(reloaded.projects.at(-1)).toEqual(
-      expect.objectContaining({
-        name: "Older sessions without a repo",
-        remote: null,
-        sessionCount: 4,
-      }),
+    expect(google.username).toBeNull();
+    await expect(backend.setUsername("Sam")).rejects.toThrow(
+      "That username is taken.",
     );
-    expect(reloaded.tasks).toEqual(listing.tasks);
-    expect(reloaded.estimate).toEqual(listing.estimate);
-    expect(reloaded).not.toHaveProperty("repos");
+    await expect(backend.setUsername("no")).rejects.toThrow();
+    expect((await backend.setUsername(" Demo-1 ")).username).toBe("demo-1");
+    expect((await backend.getCurrentUser())!.username).toBe("demo-1");
+    await expect(backend.setUsername("demo-2")).rejects.toThrow(
+      "This account already has a username.",
+    );
   });
 
-  it("has no way for a buyer to reach a seller", () => {
-    const api: SurrenderApi = new MockBackend();
-    const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(api));
-    expect(
-      methods.filter((name) => /inquir|public|contact/i.test(name)),
-    ).toEqual([]);
-  });
-
-  it("reads the summary in a `surrender upload --local-preview` link", async () => {
+  it("still opens demo data saved before usernames and the new format", async () => {
     const backend = new MockBackend();
-    const summary = {
-      listingId: "lst_cli999",
-      claimToken: "clm_from_cli",
-      sessionCount: 12,
-      tokenCount: 4_000_000,
-      agents: ["claude-code", "antigravity"],
-      repos: [
-        {
-          repoFingerprint: "deadbeef12345678",
-          displayName: "example-dev/my-custom-compiler",
-          normalizedRemote: "github.com/example-dev/my-custom-compiler",
-          host: "github.com",
-          onGitHub: true,
-          sessionCount: 12,
-          tokenCount: 4_000_000,
-        },
-      ],
-    };
-    const encoded = btoa(JSON.stringify(summary))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
+    const sam = await account(backend);
+    await addCards(backend, [OFFLINE_SYNC]);
+    const { claimToken } = await backend.uploadCards({ cards: [RATE_LIMITER] });
 
-    const listing = await backend.getClaimListing("clm_from_cli", encoded);
-    expect(listing.id).toBe("lst_cli999");
-    expect(listing.sessionCount).toBe(12);
-    expect(listing.projects[0].name).toBe("example-dev/my-custom-compiler");
-    expect(listing.projects[0].connected).toBe(false);
-    expect(listing.estimate).toEqual({ lowUsd: 45, highUsd: 480 });
+    // The same data as this browser would have saved it before.
+    const before = (card: Card) => {
+      const { acceptanceCriteria: _dropped, ...task } = card.task;
+      const { rubric: _r, ...rest } = card;
+      return {
+        ...rest,
+        schema: "pittari.task-card/1",
+        task,
+        scores: {
+          frontier: card.scores.frontierScore,
+          oneShot: 40,
+          bugFree: 36,
+          independence: 32,
+          recovery: 60,
+          scope: 74,
+        },
+      };
+    };
+    // Scores from before the rubric, read as the closest new ones.
+    const upgraded = (card: Card): Card => ({
+      ...card,
+      task: { ...card.task, acceptanceCriteria: [] },
+      scores: {
+        frontierScore: card.scores.frontierScore,
+        difficulty: 64,
+        specClarity: 32,
+        verifiability: 0,
+        completeness: Math.round(
+          (100 *
+            ((card.task.completed ? 5 : 0) + (card.work.commits > 0 ? 1 : 0))) /
+            8,
+        ),
+        hours: Math.round((card.work.minutes / 60) * 10) / 10,
+      },
+      rubric: { version: "before-rubric", answers: {} },
+    });
+    const saved = JSON.parse(localStorage.getItem(STATE_KEY)!);
+    const entry = saved.users[sam.id];
+    delete entry.user.username;
+    entry.user.name = "Sam Rivera";
+    entry.user.policiesAccepted.ownershipAttestation = true;
+    saved.cards[OFFLINE_SYNC.id].card = before(OFFLINE_SYNC);
+    saved.claims[claimToken].cards = [before(RATE_LIMITER)];
+    localStorage.setItem(STATE_KEY, JSON.stringify(saved));
+
+    // Still signed in, with nothing lost, and asked for a username next.
+    const user = (await backend.getCurrentUser())!;
+    expect(user.username).toBeNull();
+    expect(user.policiesAccepted).toEqual({
+      ...POLICIES,
+      acceptedAt: expect.any(String),
+    });
+    const [mine] = await backend.listMyCards();
+    expect(readTaskCard(mine)).toEqual(upgraded(OFFLINE_SYNC));
+    expect(
+      readTaskCard((await backend.getCardClaim(claimToken))!.cards[0]),
+    ).toEqual(upgraded(RATE_LIMITER));
+    // Public pages keep the old name until a username is chosen.
+    expect((await backend.getPublicCard(OFFLINE_SYNC.id)).owner.username).toBe(
+      "Sam Rivera",
+    );
+    await backend.setUsername("sam-rivera");
+    expect((await backend.getPublicProfile(sam.profileId)).username).toBe(
+      "sam-rivera",
+    );
+  });
+
+  it("hands out the demo cards behind a link nobody uploaded", async () => {
+    const backend = new MockBackend();
+    const first = (await backend.getCardClaim("ccl_demo_one"))!;
+    expect(titles(first.cards)).toEqual(titles(DEMO_CARDS));
+    for (const card of first.cards) expect(readTaskCard(card)).toEqual(card);
+    // The same link always holds the same cards, and two links never share one.
+    expect(await backend.getCardClaim("ccl_demo_one")).toEqual(first);
+    const second = (await backend.getCardClaim("ccl_demo_two"))!;
+    const ids = [...first.cards, ...second.cards].map((card) => card.id);
+    expect(new Set(ids).size).toBe(2 * DEMO_CARDS.length);
+
+    // Anything that isn't a card claim link is refused, the old upload links included.
+    for (const token of ["clm_old_upload", "ccl_x", "ccl_has spaces", ""])
+      await expect(backend.getCardClaim(token)).rejects.toThrow(
+        "This link doesn't work.",
+      );
+  });
+
+  it("reads the cards in a `pittari continue --local-preview` link", async () => {
+    const backend = new MockBackend();
+    // A title outside Latin-1 survives the trip.
+    const card = {
+      ...RATE_LIMITER,
+      task: {
+        ...RATE_LIMITER.task,
+        title: "Prove a rate limiter stays fair ✓",
+      },
+    };
+    const encoded = fragment({
+      cards: [card, { ...OFFLINE_SYNC, verified: true }],
+    });
+    expect(encoded).not.toMatch(/[+/=]/);
+    const claim = await backend.getCardClaim("ccl_from_link", encoded);
+    expect(claim).toEqual({ cards: [card, OFFLINE_SYNC] });
+    // The cards are kept, so the link works again without its fragment.
+    expect(await backend.getCardClaim("ccl_from_link")).toEqual(claim);
+
+    // Cards that break a rule are refused, never swapped for the demo's.
+    for (const bad of [
+      fragment({ cards: [{ ...OFFLINE_SYNC, id: "tc_1" }] }),
+      fragment({ cards: [] }),
+      fragment({ sessions: 3 }),
+      "not-base64-json",
+    ])
+      await expect(backend.getCardClaim("ccl_bad_link", bad)).rejects.toThrow(
+        "This link doesn't work.",
+      );
   });
 });
 
-describe("mock backend with a short `surrender upload --local-preview` link", () => {
+describe("mock backend with the dev server's hand-off", () => {
+  const kept: Record<string, unknown> = {};
+  const asked: string[] = [];
+
   beforeEach(() => {
     localStorage.clear();
-  });
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it("reads the summary the CLI left with the dev server", async () => {
-    const asked: string[] = [];
+    asked.length = 0;
+    for (const key of Object.keys(kept)) delete kept[key];
     vi.stubGlobal("fetch", async (url: string) => {
       asked.push(url);
-      return new Response(
-        JSON.stringify({
-          listingId: "lst_short",
-          sessionCount: 7,
-          agents: ["codex"],
-          projects: [
-            {
-              id: "p_1",
-              name: "widget",
-              remote: "github.com/example-dev/widget",
-              onGitHub: true,
-              sessionCount: 5,
-              tokenCount: 1_000_000,
-            },
-            {
-              id: "p_2",
-              name: "notes",
-              remote: null,
-              onGitHub: false,
-              sessionCount: 2,
-              tokenCount: 1_000,
-            },
-          ],
-        }),
-      );
+      const token = url.split("/").pop()!;
+      return token in kept
+        ? Response.json(kept[token])
+        : new Response(null, { status: 404 });
     });
-    const backend = new MockBackend(undefined, "/__surrender/preview");
-    const listing = await backend.getClaimListing("clm_short_1");
-    expect(asked).toEqual(["/__surrender/preview/clm_short_1"]);
-    expect(listing.id).toBe("lst_short");
-    expect(listing.sessionCount).toBe(7);
-    expect(listing.projects.map((r) => r.name)).toEqual(["widget", "notes"]);
-    // Once the listing exists the dev server is not asked again.
-    await backend.getClaimListing("clm_short_1");
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reads the cards the CLI left with the dev server", async () => {
+    kept.ccl_handed_over = { cards: [RATE_LIMITER, OFFLINE_SYNC] };
+    const backend = new MockBackend("/__pittari/preview");
+    expect(await backend.getCardClaim("ccl_handed_over")).toEqual({
+      cards: [RATE_LIMITER, OFFLINE_SYNC],
+    });
+    expect(asked).toEqual(["/__pittari/preview/ccl_handed_over"]);
+    // Asked for once: after that the claim is kept in this browser.
+    await backend.getCardClaim("ccl_handed_over");
     expect(asked).toHaveLength(1);
-  });
 
-  it("falls back to demo data when the dev server has nothing", async () => {
-    vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
-    const backend = new MockBackend(undefined, "/__surrender/preview");
-    const listing = await backend.getClaimListing("clm_short_2");
-    expect(listing.status).toBe("unclaimed");
-    expect(listing.projects.length).toBeGreaterThan(0);
-  });
-});
-
-describe("mock backend with the real GitHub (`make dev-github`)", () => {
-  const SERVER = "http://localhost:8787";
-  let calls: Array<{ path: string; body: Record<string, unknown> }>;
-  /** Installation id -> the account and its picked repos on "GitHub" right now. Gone once uninstalled. */
-  let installed: Record<string, { login: string; repos: string[] }>;
-  /** The installations the approval kept from the last trip to GitHub can find. Null: all of them. */
-  let reach: string[] | null;
-  let withdrawn: boolean;
-  let down: boolean;
-
-  beforeEach(() => {
-    localStorage.clear();
-    calls = [];
-    down = false;
-    reach = null;
-    withdrawn = false;
-    installed = {
-      "101": {
-        login: "personal-dev",
-        repos: [
-          "github.com/personal-dev/raft-kv-engine",
-          "github.com/someone/unrelated",
-        ],
-      },
-    };
-    vi.stubGlobal(
-      "fetch",
-      async (input: RequestInfo | URL, init?: RequestInit) => {
-        const path = String(input).replace(SERVER, "");
-        const body = JSON.parse(String(init?.body ?? "{}"));
-        calls.push({ path, body });
-        const json = (status: number, data: unknown) =>
-          new Response(JSON.stringify(data), { status });
-        if (down) throw new TypeError("fetch failed");
-        if (path.endsWith("/github/install-url")) {
-          const page = body.installed
-            ? "login/oauth/authorize"
-            : "apps/surrender-dev/installations/new";
-          return json(200, {
-            url: `https://github.com/${page}?state=signed-state`,
-          });
-        }
-        const describeInstall = (installationId: string) => ({
-          installationId,
-          accountLogin: installed[installationId].login,
-          repositories: installed[installationId].repos,
-          connection: `kept-${installationId}`,
-        });
-        if (path === "/v1/github/installations") {
-          if (body.state !== "signed-state") {
-            return json(400, {
-              error: "That link from GitHub has expired. Choose repos again.",
-            });
-          }
-          const ids = body.installationId
-            ? [String(body.installationId)]
-            : Object.keys(installed);
-          return json(200, {
-            listingId: Object.keys(
-              JSON.parse(localStorage.getItem("surrender_mock_state_v2")!)
-                .listings,
-            )[0],
-            connections: ids.map(describeInstall),
-            authorization: "approval",
-          });
-        }
-        if (path === "/v1/github/accounts") {
-          if (withdrawn || body.authorization !== "approval")
-            return json(401, { error: "Choose repos on GitHub again." });
-          return json(200, {
-            connections: Object.keys(installed)
-              .filter((id) => reach?.includes(id) ?? true)
-              .map(describeInstall),
-            authorization: "approval",
-          });
-        }
-        const id = String(body.connection).replace("kept-", "");
-        if (!installed[id]) {
-          return json(404, {
-            error:
-              "surrender.AI's GitHub App was removed. Reinstall it on GitHub.",
-          });
-        }
-        return json(200, describeInstall(id));
-      },
+    await account(backend);
+    await backend.attachCardClaim("ccl_handed_over");
+    expect(titles(await backend.listMyCards())).toEqual(
+      titles([OFFLINE_SYNC, RATE_LIMITER]),
     );
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
+  it("falls back to demo cards when the dev server has nothing, and refuses cards that break a rule", async () => {
+    const backend = new MockBackend("/__pittari/preview");
+    const claim = (await backend.getCardClaim("ccl_nothing_kept"))!;
+    expect(titles(claim.cards)).toEqual(titles(DEMO_CARDS));
 
-  async function ready() {
-    const backend = new MockBackend(SERVER);
-    const listing = await claimedListing(backend, "clm_real");
-    await backend.acceptPolicies(POLICIES);
-    await backend.completeTutorial();
-    return { backend, listing };
-  }
-
-  it("sends the seller to github.com and connects only what GitHub confirms", async () => {
-    const { backend, listing } = await ready();
-    expect(listing.id).toBe("lst_clmreal");
-
-    // First GitHub says who they are, in case the app is on an account already. Then it is the install page.
-    const link = async () =>
-      (await backend.getGitHubInstallUrl(listing.id)).url;
-    expect(await link()).toContain("github.com/login/oauth/authorize");
-
-    const connected = await backend.completeGitHubInstall({
-      installationId: "101",
-      setupAction: "install",
-      state: "signed-state",
-      code: "one-time-code",
-    });
-    // Matched by remote: a picked repo with no sessions here changes nothing
-    expect(
-      connected.projects.filter((r) => r.connected).map((r) => r.remote),
-    ).toEqual(["github.com/personal-dev/raft-kv-engine"]);
-    expect(connected.github).toEqual([
-      { installationId: "101", accountLogin: "personal-dev" },
-    ]);
-    expect(calls.at(-1)).toEqual({
-      path: "/v1/github/installations",
-      body: {
-        installationId: "101",
-        setupAction: "install",
-        state: "signed-state",
-        code: "one-time-code",
-      },
-    });
-    expect(await link()).toContain("github.com/apps/");
-  });
-
-  it("connects nothing when the server refuses", async () => {
-    const { backend, listing } = await ready();
-    await expect(
-      backend.completeGitHubInstall({
-        installationId: "101",
-        setupAction: "install",
-        state: "made-up",
-        code: "one-time-code",
-      }),
-    ).rejects.toThrow(/expired/);
-    // A demo installation id means nothing to the real GitHub
-    await expect(
-      backend.completeGitHubInstall(install(listing.id, ["a91f40c7e8d21b93"])),
-    ).rejects.toThrow(/Choose repos on GitHub again/);
-    const after = await backend.getListing(listing.id);
-    expect(after.projects.some((r) => r.connected)).toBe(false);
-    expect(after.github).toEqual([]);
-  });
-
-  it("follows repos removed on GitHub, and an uninstall", async () => {
-    const { backend, listing } = await ready();
-    await backend.completeGitHubInstall({
-      installationId: "101",
-      setupAction: "install",
-      state: "signed-state",
-      code: "one-time-code",
-    });
-
-    // Without the approval, each account is asked about by itself
-    withdrawn = true;
-    installed["101"].repos = [];
-    const emptied = await backend.getListing(listing.id);
-    expect(emptied.projects.some((r) => r.connected)).toBe(false);
-    expect(emptied.github).toHaveLength(1);
-    expect(calls.at(-1)).toEqual({
-      path: "/v1/github/installations/refresh",
-      body: { connection: "kept-101" },
-    });
-
-    delete installed["101"];
-    const gone = await backend.getListing(listing.id);
-    expect(gone.github).toEqual([]);
-    await expect(backend.startProcessing(listing.id)).rejects.toThrow(
-      /Connect at least 1 repo/,
+    kept.ccl_broken = { cards: [{ ...OFFLINE_SYNC, scores: {} }] };
+    await expect(backend.getCardClaim("ccl_broken")).rejects.toThrow(
+      "This link doesn't work.",
     );
-  });
-
-  async function twoAccounts() {
-    installed = {
-      "201": { login: "Example-Org", repos: ["github.com/example-org/api"] },
-      "202": { login: "sam", repos: ["github.com/sam/notes"] },
-      "203": { login: "not-in-this-upload", repos: [] },
-    };
-    const backend = new MockBackend(SERVER);
-    const listing = await claimedListing(
-      backend,
-      "clm_two",
-      undefined,
-      TWO_ACCOUNTS,
-    );
-    await backend.acceptPolicies(POLICIES);
-    const back = (installationId: string | null) =>
-      backend.completeGitHubInstall({
-        installationId,
-        setupAction: installationId && "install",
-        state: "signed-state",
-        code: "one-time-code",
-      });
-    return { backend, listing, back };
-  }
-
-  it("adds each GitHub account to the ones connected before", async () => {
-    const { backend, listing, back } = await twoAccounts();
-    expect(connectedNames(await back("201"))).toEqual(["example-org/api"]);
-    const both = await back("202");
-    expect(connectedNames(both)).toEqual(["example-org/api", "sam/notes"]);
-    expect(both.github.map((g) => g.accountLogin)).toEqual([
-      "Example-Org",
-      "sam",
-    ]);
-
-    // Each account follows its own changes on GitHub, and leaves the other alone
-    installed["201"].repos = ["github.com/example-org/web"];
-    const swapped = await backend.getListing(listing.id);
-    expect(connectedNames(swapped)).toEqual(["example-org/web", "sam/notes"]);
-    delete installed["201"];
-    const left = await backend.getListing(listing.id);
-    expect(connectedNames(left)).toEqual(["sam/notes"]);
-    expect(left.github.map((g) => g.accountLogin)).toEqual(["sam"]);
-
-    // Not being able to ask says nothing about what is connected
-    down = true;
-    expect(connectedNames(await backend.getListing(listing.id))).toEqual([
-      "sam/notes",
-    ]);
-  });
-
-  it("finds accounts that already have the app, which GitHub never sends back", async () => {
-    const { backend, listing, back } = await twoAccounts();
-    const found = await back(null);
-    expect(connectedNames(found)).toEqual(["example-org/api", "sam/notes"]);
-    expect(found.github).toHaveLength(2);
-
-    // Picked on GitHub, without coming back through it
-    installed["201"].repos.push("github.com/example-org/web");
-    expect(connectedNames(await backend.getListing(listing.id))).toHaveLength(
-      3,
-    );
-  });
-
-  it("checks off repos by itself when the seller left GitHub halfway, or uploads again", async () => {
-    const { backend, back } = await twoAccounts();
-    const { "202": later, ...first } = installed;
-    installed = first;
-    await back("201");
-    // They installed the app on one more account and never came back to this page
-    installed["202"] = later;
-
-    await backend.getClaimListing("clm_again", TWO_ACCOUNTS_AGAIN);
-    const again = await backend.attachClaimToCurrentUser("clm_again");
-    expect(connectedNames(again)).toEqual([]);
-    expect(connectedNames(await backend.getListing(again.id))).toEqual([
-      "example-org/api",
-      "sam/notes",
-    ]);
-  });
-
-  it("keeps the accounts of a second GitHub user, which the first one can't see", async () => {
-    const { backend, listing, back } = await twoAccounts();
-    await back("201");
-    reach = ["202"];
-    await back("202");
-    expect(connectedNames(await backend.getListing(listing.id))).toEqual([
-      "example-org/api",
-      "sam/notes",
-    ]);
-  });
-
-  it("keeps a connection saved when an upload could only have one account", async () => {
-    const { backend, listing, back } = await twoAccounts();
-    await back("201");
-    const key = "surrender_mock_state_v2";
-    const saved = JSON.parse(localStorage.getItem(key)!);
-    saved.listings[listing.id].github = saved.listings[listing.id].github[0];
-    saved.githubConnections = { [listing.id]: "kept-201" };
-    delete saved.githubAccounts;
-    localStorage.setItem(key, JSON.stringify(saved));
-
-    const loaded = await backend.getListing(listing.id);
-    expect(loaded.github).toHaveLength(1);
-    expect(connectedNames(loaded)).toEqual(["example-org/api"]);
-    expect(connectedNames(await back("202"))).toHaveLength(2);
+    // A token that can't be a claim never reaches the dev server.
+    await expect(backend.getCardClaim("../secrets")).rejects.toThrow();
+    expect(asked.some((url) => url.includes("secrets"))).toBe(false);
   });
 });
 
@@ -865,22 +847,28 @@ function renderAt(path: string) {
   );
 }
 
-/** How it works, then the agreements: the two steps every account does before the CLI. */
+const HOW_IT_WORKS = "How Pittari works";
+
+/** How it works, then the agreements: the two steps every new account does before its profile. */
 async function seeHowItWorksAndAgree() {
   expect(
-    await screen.findByRole("heading", { name: "Upload your coding sessions" }),
+    await screen.findByRole("heading", { name: HOW_IT_WORKS }),
   ).toBeInTheDocument();
-  expect(screen.queryByText(UPLOAD_COMMAND)).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Skip to agreements" }));
+  expect(screen.getByRole("list", { name: "Step 2 of 3" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Review agreements" }));
 
   // Agreements: the button stays off until every box is ticked
   expect(
     await screen.findByRole("heading", { name: "Review agreements" }),
   ).toBeInTheDocument();
-  expect(screen.queryByText(UPLOAD_COMMAND)).not.toBeInTheDocument();
+  expect(screen.getByRole("list", { name: "Step 3 of 3" })).toBeInTheDocument();
   const accept = screen.getByRole("button", { name: "Accept agreements" });
   expect(accept).toBeDisabled();
-  for (const box of screen.getAllByRole("checkbox")) {
+  // One box per agreement, and nothing else to tick.
+  const boxes = screen.getAllByRole("checkbox");
+  expect(boxes).toHaveLength(POLICY_DOCUMENTS.length);
+  expect(screen.queryByLabelText(/right to share/i)).not.toBeInTheDocument();
+  for (const box of boxes) {
     expect(box).not.toBeChecked();
     fireEvent.click(box);
   }
@@ -888,9 +876,12 @@ async function seeHowItWorksAndAgree() {
   fireEvent.click(accept);
 }
 
-function createAccount() {
+function createAccount(username = "dev-patel", email = "dev@example.com") {
+  fireEvent.change(screen.getByLabelText("Username"), {
+    target: { value: username },
+  });
   fireEvent.change(screen.getByLabelText("Email"), {
-    target: { value: "dev@example.com" },
+    target: { value: email },
   });
   fireEvent.change(screen.getByLabelText("Password"), {
     target: { value: "correct-horse-battery" },
@@ -898,62 +889,56 @@ function createAccount() {
   fireEvent.click(screen.getByRole("button", { name: "Create account" }));
 }
 
-/** The whole way in, in order: account, how it works, agreements, the CLI, then its link. */
-async function walkToRepos(claimToken: string) {
-  renderAt("/start");
-  expect(
-    await screen.findByRole("heading", { name: "Create your account" }),
-  ).toBeInTheDocument();
-  createAccount();
-  await seeHowItWorksAndAgree();
-
-  // Only now is the CLI handed over
-  expect(
-    await screen.findByRole("heading", {
-      name: "Upload your AI coding sessions",
-    }),
-  ).toBeInTheDocument();
-  expect(screen.getByText(UPLOAD_COMMAND)).toBeInTheDocument();
-  expect(screen.getByRole("list", { name: "Step 4 of 7" })).toBeInTheDocument();
-
-  // The link the CLI prints
-  cleanup();
-  renderAt(`/claim/${claimToken}`);
-  expect(
-    await screen.findByRole("heading", { name: "Sessions uploaded" }),
-  ).toBeInTheDocument();
-  expect(screen.getByText("Coding agents")).toBeInTheDocument();
-  fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
-
-  expect(
-    await screen.findByRole("heading", {
-      name: "Choose repos surrender.AI can read",
-    }),
-  ).toBeInTheDocument();
-}
+/** The titles of the cards on the page, top to bottom. */
+const cardsShown = () =>
+  screen.getAllByRole("article").map((card) => card.getAttribute("aria-label"));
 
 describe("portal", () => {
+  const copied: string[] = [];
+
   beforeEach(() => {
     localStorage.clear();
     sessionStorage.clear();
+    copied.length = 0;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => void copied.push(text) },
+    });
   });
 
-  it("opens on the landing page, with one way in", async () => {
+  it("opens on the landing page, with something to copy and a way to sign in", async () => {
     renderAt("/");
     expect(
       await screen.findByRole("heading", {
-        name: /AI will replace you\.\s*Get paid before it does\./,
+        name: /Get paid for teaching\s*AI how to work\./,
       }),
     ).toBeInTheDocument();
+    // The command is the button. The same thing as a prompt for an agent is a link under it.
+    const main = within(screen.getByRole("main"));
+    fireEvent.click(
+      main.getByRole("button", { name: `${INSTALL_COMMAND} Copy` }),
+    );
+    await waitFor(() => expect(copied).toEqual([INSTALL_COMMAND]));
     expect(
-      screen.getByRole("link", { name: "Surrender your data" }),
-    ).toHaveAttribute("href", "/start");
+      main.getByRole("button", { name: `${INSTALL_COMMAND} Copied` }),
+    ).toBeInTheDocument();
+    expect(AGENT_PROMPT).toContain("pittari quote --no-upload");
+    fireEvent.click(main.getByRole("button", { name: "Copy agent prompt" }));
+    await waitFor(() =>
+      expect(copied).toEqual([INSTALL_COMMAND, AGENT_PROMPT]),
+    );
+    expect(main.getByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+      "href",
+      "/start",
+    );
+    expect(screen.getByRole("main")).not.toHaveTextContent("paid out");
     expect(screen.getByRole("link", { name: "Jason Fan" })).toHaveAttribute(
       "href",
       "https://x.com/thejasonfan",
     );
     expect(screen.getByRole("contentinfo")).toHaveTextContent(
-      "Created by Jason Fan, in San Francisco",
+      "Created by Jason Fan.",
     );
 
     const links = screen.getByRole("navigation", { name: "Links" });
@@ -968,7 +953,8 @@ describe("portal", () => {
         .getAllByRole("link")
         .map((link) => [link.textContent, link.getAttribute("href")]),
     ).toEqual([
-      ["</>GitHub", "https://github.com/surrender-ai/surrender"],
+      ["</>GitHub", "https://github.com/pittari-hq/pittari"],
+      ["[?]FAQs", "/faq"],
       [
         "[=]Machines of Loving Grace",
         "https://darioamodei.com/essay/machines-of-loving-grace",
@@ -984,13 +970,14 @@ describe("portal", () => {
       ],
       ["[=]Gradual Disempowerment", "https://arxiv.org/abs/2501.16946"],
     ]);
+    // GitHub and FAQs are always shown: they sit outside the list the button opens
+    const behindButton = document.getElementById("landing-links")!;
     expect(
-      within(screen.getByRole("main"))
-        .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual(["156M tokens uploaded", "$12,199 paid out"]);
-    expect(screen.getByText("since Dec 10, 2026")).toBeInTheDocument();
-
+      within(behindButton)
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).not.toEqual(expect.arrayContaining(["</>GitHub", "[?]FAQs"]));
+    expect(within(behindButton).getAllByRole("link")).toHaveLength(5);
     // The privacy policy opens without an account
     fireEvent.click(screen.getByRole("link", { name: "Privacy policy" }));
     expect(
@@ -1001,32 +988,319 @@ describe("portal", () => {
       expect(screen.getByText(paragraph)).toBeInTheDocument();
   });
 
-  it("shows how it works and the agreements before the CLI", async () => {
+  it("answers common questions without an account", async () => {
+    renderAt("/");
+    fireEvent.click(await screen.findByRole("link", { name: "FAQs" }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "FAQs" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent),
+    ).toEqual(FAQS.map((faq) => faq.question));
+    expect(screen.getByRole("link", { name: "open source" })).toHaveAttribute(
+      "href",
+      "https://github.com/pittari-hq/pittari",
+    );
+    // Nothing of the old upload product is promised any more.
+    expect(screen.getByRole("article").textContent).not.toMatch(
+      /advance|payout to your bank|secrets|GitHub repo\b|\u2014/i,
+    );
+    // What gets uploaded is always called a task definition.
+    const faq = screen.getByRole("article").textContent!;
+    expect(faq).not.toMatch(/\bcards?\b|frontier score/i);
+    expect(faq).toContain("A quote is a list of task definitions.");
+    expect(faq).toContain("FrontierScore runs from 0 to 100.");
+    expect(faq).toContain("acceptance criteria");
+    expect(
+      within(screen.getByRole("article")).getByRole("link", {
+        name: "Jason Fan",
+      }),
+    ).toHaveAttribute("href", "https://x.com/thejasonfan");
+  });
+
+  it("goes from account to how it works to agreements to an empty profile", async () => {
     renderAt("/start");
     expect(
       await screen.findByRole("heading", { name: "Create your account" }),
     ).toBeInTheDocument();
     expect(
+      screen.getByRole("list", { name: "Step 1 of 3" }),
+    ).toBeInTheDocument();
+    expect(
       screen.getByRole("button", { name: "Continue with Google" }),
     ).toBeInTheDocument();
-    expect(screen.queryByText(UPLOAD_COMMAND)).not.toBeInTheDocument();
-
-    fireEvent.change(screen.getByLabelText("Email"), {
-      target: { value: "jordan@example.com" },
-    });
-    fireEvent.change(screen.getByLabelText("Password"), {
-      target: { value: "password123" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    // The username is theirs to choose: anyone with a link to their profile sees it.
+    expect(screen.getByLabelText("Username")).toBeRequired();
+    expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Shown on your profile",
+    );
+    createAccount();
     await seeHowItWorksAndAgree();
 
-    expect(await screen.findByText(UPLOAD_COMMAND)).toBeInTheDocument();
-    expect(UPLOAD_WARNING).toBe(
-      "We remove recognized secrets on your computer before upload. Only upload projects you're authorized to share.",
+    // The profile, with nothing on it but the command that makes cards.
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "dev-patel" }),
+    ).toBeInTheDocument();
+    expect(INSTALL_COMMAND).toBe("npm install -g pittari && pittari");
+    const main = screen.getByRole("main");
+    expect(await within(main).findByText(INSTALL_COMMAND)).toBeInTheDocument();
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(main.querySelectorAll("p")).toHaveLength(0);
+    fireEvent.click(within(main).getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(copied).toEqual([INSTALL_COMMAND]));
+
+    const user = (await new MockBackend().getCurrentUser())!;
+    expect(user.username).toBe("dev-patel");
+    expect(user.policiesAccepted).toEqual({
+      ...POLICIES,
+      acceptedAt: expect.any(String),
+    });
+    // No page of the old upload product is left.
+    for (const path of [
+      "/onboarding/upload",
+      "/onboarding/lst_1/repos",
+      "/listings/lst_1/processing",
+      "/projects",
+      "/github/start/lst_1",
+      "/github/demo/lst_1",
+    ]) {
+      cleanup();
+      renderAt(path);
+      expect(
+        await screen.findByRole("heading", { level: 1, name: "dev-patel" }),
+      ).toBeInTheDocument();
+    }
+  });
+
+  it("says whether a username is free while it is typed, and holds back a taken one", async () => {
+    const backend = new MockBackend();
+    await account(backend, "sam@example.com", "sam");
+    await backend.logout();
+    renderAt("/start");
+    const field = await screen.findByLabelText("Username");
+    const says = (text: string) =>
+      waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(text));
+    const type = (value: string) =>
+      fireEvent.change(field, { target: { value } });
+    const create = () => screen.getByRole("button", { name: "Create account" });
+
+    type("Sa");
+    // Capitals are lowered as they are typed.
+    expect(field).toHaveValue("sa");
+    await says("3 to 20 lowercase letters, numbers or hyphens");
+    type("Sam");
+    await says("Checking");
+    await says("Taken");
+    expect(screen.getByRole("status")).toHaveClass("text-bad");
+    expect(field).toBeInvalid();
+    expect(create()).toBeDisabled();
+    type("sam-2");
+    await says("Available");
+    expect(screen.getByRole("status")).toHaveClass("text-ok");
+    expect(create()).toBeEnabled();
+
+    // Someone else takes it before the form is sent: sign-up itself refuses.
+    await backend.register({
+      username: "sam-2",
+      email: "other@example.com",
+      password: PASSWORD,
+    });
+    await backend.logout();
+    fireEvent.change(screen.getByLabelText("Email"), {
+      target: { value: "new@example.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: PASSWORD },
+    });
+    fireEvent.click(create());
+    expect(
+      await screen.findByText("That username is taken."),
+    ).toBeInTheDocument();
+    expect(await backend.getCurrentUser()).toBeNull();
+  });
+
+  it("asks an account with no username to choose one before anything else", async () => {
+    const backend = new MockBackend();
+    await account(backend, "sam@example.com", "sam");
+    await backend.logout();
+    renderAt("/auth/google/callback?code=demo");
+    expect(
+      await screen.findByRole("heading", { name: "Choose a username" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("list", { name: "Step 1 of 3" }),
+    ).toBeInTheDocument();
+    const field = screen.getByLabelText("Username");
+    const next = screen.getByRole("button", { name: "Continue" });
+    fireEvent.change(field, { target: { value: "sam" } });
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Taken"),
     );
-    expect(screen.getByText(UPLOAD_WARNING)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Your agent" }));
-    expect(screen.getByText(AGENT_PROMPT)).toBeInTheDocument();
+    expect(next).toBeDisabled();
+    fireEvent.change(field, { target: { value: "demo-person" } });
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Available"),
+    );
+    fireEvent.click(next);
+    await seeHowItWorksAndAgree();
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "demo-person" }),
+    ).toBeInTheDocument();
+
+    // No page opens around it, and it isn't offered twice.
+    const user = (await backend.getCurrentUser())!;
+    const saved = JSON.parse(localStorage.getItem(STATE_KEY)!);
+    saved.users[user.id].user.username = null;
+    localStorage.setItem(STATE_KEY, JSON.stringify(saved));
+    for (const path of [
+      "/",
+      "/bounties",
+      "/onboarding/how-it-works",
+      "/onboarding/agreements",
+    ]) {
+      cleanup();
+      renderAt(path);
+      expect(
+        await screen.findByRole("heading", { name: "Choose a username" }),
+      ).toBeInTheDocument();
+    }
+    await backend.setUsername("demo-person");
+    cleanup();
+    renderAt("/onboarding/username");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "demo-person" }),
+    ).toBeInTheDocument();
+  });
+
+  it("explains how it works in three steps, and never asks for the right to share again", async () => {
+    await new MockBackend().register({
+      username: "jordan-kim",
+      email: "jordan@example.com",
+      password: PASSWORD,
+    });
+    renderAt("/");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: HOW_IT_WORKS }),
+    ).toBeInTheDocument();
+    const steps = screen
+      .getAllByRole("heading", { level: 2 })
+      .map((heading) => heading.closest("li")!);
+    expect(
+      steps.map((step) => [
+        within(step).getByRole("heading", { level: 2 }).textContent,
+        step.querySelector("p")!.textContent,
+      ]),
+    ).toEqual([
+      [
+        "View your tasks",
+        "Here's a shareable link to your profile and task scorecards.",
+      ],
+      [
+        "Verify your tasks",
+        "Upload your traces and code to get verified, making your listings visible to buyers.",
+      ],
+      [
+        "Get buyer requests",
+        "Get inbound requests from buyers. You stay in control of your data.",
+      ],
+    ]);
+    // The first step's link is their own profile, and it can be copied.
+    const profileLink = within(steps[0]).getByRole("link");
+    expect(profileLink.getAttribute("href")).toMatch(/^\/u\/[^/]+$/);
+    expect(profileLink).toHaveTextContent(profileLink.getAttribute("href")!);
+    expect(
+      within(steps[0]).getByRole("button", { name: "Copy profile link" }),
+    ).toBeInTheDocument();
+    // The CLI is how they got here, so nothing on the page explains it.
+    const page = screen.getByRole("main").textContent!;
+    expect(page).not.toContain(INSTALL_COMMAND);
+    expect(page).not.toMatch(/pipx|install|CLI|\bcards?\b/i);
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    // Nothing on it promises money.
+    expect(screen.getByRole("main").textContent).not.toMatch(
+      /you(’|')ll (earn|make)|guarantee/i,
+    );
+    expect(
+      screen.getByRole("button", {
+        name: "Request a quote for a custom dataset",
+      }),
+    ).toBeInTheDocument();
+
+    // Agreements can't be reached around it, and the profile waits for both.
+    cleanup();
+    renderAt("/bounties");
+    expect(
+      await screen.findByRole("heading", { name: HOW_IT_WORKS }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Review agreements" }));
+    expect(
+      await screen.findByRole("heading", { name: "Review agreements" }),
+    ).toBeInTheDocument();
+    // The terms of use already cover the right to share, so no box asks for it.
+    expect(
+      screen
+        .getAllByRole("checkbox")
+        .map((box) => box.closest("label")!.textContent),
+    ).toHaveLength(POLICY_DOCUMENTS.length);
+    expect(screen.getByRole("main").textContent).not.toMatch(/right to share/i);
+    fireEvent.click(screen.getByRole("link", { name: "Back" }));
+    // Seen once, it is done: the profile now asks for the agreements.
+    cleanup();
+    renderAt("/");
+    expect(
+      await screen.findByRole("heading", { name: "Review agreements" }),
+    ).toBeInTheDocument();
+  });
+
+  it("opens each agreement in full, at today's version", async () => {
+    expect(new Set(Object.values(POLICY_VERSIONS))).toEqual(
+      new Set(["2026-12-14"]),
+    );
+    const words = POLICY_DOCUMENTS.flatMap((doc) => doc.fullText).join(" ");
+    // Nothing of the old upload product is promised any more.
+    expect(words).not.toMatch(
+      /\brepos?\b|GitHub|redact|secret|listing|license tasks|Zendo|\u2014/i,
+    );
+    expect(words).toContain(
+      "Your code and the text of your sessions aren't included.",
+    );
+    expect(words).toContain(
+      "A task definition is uploaded only if you choose to upload it.",
+    );
+    // They name what is uploaded the way the rest of the product does.
+    expect(words).not.toMatch(
+      /\bcards?\b|account name|\bname on your account/i,
+    );
+    expect(words).toContain("up to 12 acceptance criteria");
+    expect(words).toContain("the username on your account");
+    expect(words).toContain("Nothing is transferred until you agree to it.");
+
+    await new MockBackend().register({
+      username: "jordan-kim",
+      email: "jordan@example.com",
+      password: PASSWORD,
+    });
+    await new MockBackend().completeTutorial();
+    renderAt("/onboarding/agreements");
+    for (const doc of POLICY_DOCUMENTS) {
+      fireEvent.click(
+        await screen.findByRole("button", { name: doc.linkLabel }),
+      );
+      const dialog = screen.getByRole("dialog", { name: doc.title });
+      for (const paragraph of doc.fullText)
+        expect(within(dialog).getByText(paragraph)).toBeInTheDocument();
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+      );
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    for (const box of screen.getAllByRole("checkbox"))
+      expect(box).toBeChecked();
+    expect(
+      screen.queryByRole("button", { name: "Select all" }),
+    ).not.toBeInTheDocument();
   });
 
   it("signs in and creates accounts on the same page, one click apart", async () => {
@@ -1037,79 +1311,92 @@ describe("portal", () => {
       ).toBeInTheDocument();
     };
     renderAt("/start");
-    await switches("Have an account? Sign in", "Sign in");
+    await switches("Already have an account? Sign in", "Sign in");
+    // Signing in asks for no username.
+    expect(screen.queryByLabelText("Username")).not.toBeInTheDocument();
     cleanup();
 
-    // A page that needs an account opens it ready to sign in
+    // A page that needs an account opens it ready to create one, with signing in one click away
     renderAt("/settings");
     expect(
-      await screen.findByRole("heading", { name: "Sign in" }),
+      await screen.findByRole("heading", { name: "Create your account" }),
     ).toBeInTheDocument();
-    await switches(
-      "New to surrender.AI? Create an account",
-      "Create your account",
-    );
+    await switches("Already have an account? Sign in", "Sign in");
+    await switches("New to Pittari? Create an account", "Create your account");
   });
 
-  it("takes someone who signs in to their listings, or to the setup they left", async () => {
+  it("takes someone who signs in to their profile, or to the setup they left", async () => {
     const signIn = async (email: string) => {
       renderAt("/");
+      fireEvent.click(await screen.findByRole("link", { name: "Sign in" }));
+      // The link opens on creating an account; signing in is the link under the form.
+      expect(
+        await screen.findByRole("heading", { name: "Create your account" }),
+      ).toBeInTheDocument();
       fireEvent.click(
-        await screen.findByRole("link", { name: "Surrender your data" }),
-      );
-      fireEvent.click(
-        await screen.findByRole("button", { name: "Have an account? Sign in" }),
+        screen.getByRole("button", {
+          name: "Already have an account? Sign in",
+        }),
       );
       fireEvent.change(await screen.findByLabelText("Email"), {
         target: { value: email },
       });
       fireEvent.change(screen.getByLabelText("Password"), {
-        target: { value: "password123" },
+        target: { value: PASSWORD },
       });
       fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     };
     const backend = new MockBackend();
-    const account = (email: string) =>
-      backend.register({ name: "Sam", email, password: "password123" });
-    await account("new@example.com");
-    await account("set-up@example.com");
-    await backend.completeTutorial();
-    await backend.acceptPolicies({
-      usageAgreementVersion: "2026-12",
-      privacyPolicyVersion: "2026-12",
-      sellerLicensingVersion: "2026-12",
-      ownershipAttestation: true,
+    await backend.register({
+      username: "new-person",
+      email: "new@example.com",
+      password: PASSWORD,
     });
+    await backend.logout();
+    await account(backend, "set-up@example.com", "sam-rivera");
+    await addCards(backend, [RATE_LIMITER]);
     await backend.logout();
 
     await signIn("set-up@example.com");
     expect(
-      await screen.findByRole("heading", { name: "Your listings" }),
+      await screen.findByRole("heading", { level: 1, name: "sam-rivera" }),
     ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("article", { name: RATE_LIMITER.task.title }),
+    ).toBeInTheDocument();
+    // Sign out is in the menu, and leaves nothing of the account on screen.
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    expect(screen.getByRole("menu")).toHaveTextContent("set-up@example.com");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign out" }));
+    expect(
+      await screen.findByRole("heading", { name: "Sign in" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
     cleanup();
-    await backend.logout();
 
     await signIn("new@example.com");
     expect(
-      await screen.findByRole("heading", {
-        name: "Upload your coding sessions",
-      }),
+      await screen.findByRole("heading", { name: HOW_IT_WORKS }),
     ).toBeInTheDocument();
   });
 
   it("signs in with Google and returns to the page it started from", async () => {
-    sessionStorage.setItem("surrender_after_sign_in", "/start");
+    sessionStorage.setItem("pittari_after_sign_in", "/claim/ccl_google_1");
     renderAt("/auth/google/callback?code=demo");
-    // A new account starts with how it works, not with the CLI.
     expect(
-      await screen.findByRole("heading", {
-        name: "Upload your coding sessions",
-      }),
+      await screen.findByRole("heading", { name: "Add 5 task definitions" }),
     ).toBeInTheDocument();
-    expect(sessionStorage.getItem("surrender_after_sign_in")).toBeNull();
+    expect(sessionStorage.getItem("pittari_after_sign_in")).toBeNull();
     expect((await new MockBackend().getCurrentUser())?.email).toBe(
       DEMO_GOOGLE_EMAIL,
     );
+    expect(screen.getByText(DEMO_GOOGLE_EMAIL)).toBeInTheDocument();
+    // Adding them works before a username is chosen. The profile asks for one next.
+    fireEvent.click(screen.getByRole("button", { name: "Add to my profile" }));
+    expect(
+      await screen.findByRole("heading", { name: "Choose a username" }),
+    ).toBeInTheDocument();
+    expect(await new MockBackend().listMyCards()).toHaveLength(5);
     // An account made through Google has no password to sign in with.
     await expect(
       new MockBackend().login({ email: DEMO_GOOGLE_EMAIL, password: "" }),
@@ -1117,16 +1404,12 @@ describe("portal", () => {
   });
 
   it("never follows a return address that leaves the app", async () => {
-    sessionStorage.setItem("surrender_after_sign_in", "//evil.example/steal");
+    sessionStorage.setItem("pittari_after_sign_in", "//evil.example/steal");
     renderAt("/auth/google/callback?code=demo");
+    // Google gives no username, so a new account starts by choosing one.
     expect(
-      await screen.findByRole("heading", { name: "Your listings" }),
+      await screen.findByRole("heading", { name: "Choose a username" }),
     ).toBeInTheDocument();
-    // The main page of an account that has not set up yet: a way in, and no CLI.
-    expect(
-      await screen.findByRole("link", { name: "Continue setup" }),
-    ).toHaveAttribute("href", "/onboarding/how-it-works");
-    expect(screen.queryByText(UPLOAD_COMMAND)).not.toBeInTheDocument();
   });
 
   it("says so when Google sends nobody back", async () => {
@@ -1143,223 +1426,619 @@ describe("portal", () => {
     ).toBeInTheDocument();
   });
 
-  it("sends a signed-out visitor to sign in instead of showing anything of an account", async () => {
+  it("sends a signed-out visitor to create an account instead of showing anything of one", async () => {
     for (const path of [
       "/settings",
-      "/onboarding/lst_anything/repos",
-      "/listings/lst_anything/processing",
-      "/onboarding/upload",
-      "/projects",
-      "/bounties/verified-raft",
+      "/bounties",
+      `/bounties/${BOUNTIES[0].id}`,
+      "/onboarding/how-it-works",
+      "/onboarding/agreements",
+      "/onboarding/quote",
     ]) {
       renderAt(path);
       expect(
-        await screen.findByRole("heading", { name: "Sign in" }),
+        await screen.findByRole("heading", { name: "Create your account" }),
       ).toBeInTheDocument();
       cleanup();
     }
   });
 
-  it("has no page per upload: tasks are on the main page", async () => {
-    const { listing } = await readyListing(new MockBackend(), "clm_one_page");
-    renderAt(`/listings/${listing.id}`);
-    expect(
-      await screen.findByRole("heading", { name: "Your listings" }),
-    ).toBeInTheDocument();
-    expect(
-      await screen.findByRole("columnheader", { name: "Listed" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("navigation", { name: "Listing types" }).textContent,
-    ).toBe("Tasks5Projects5Bounties");
-    expect(screen.queryByText(/sessions · /)).not.toBeInTheDocument();
-    expect(screen.queryByRole("tab")).not.toBeInTheDocument();
-  });
-
-  it("goes back from the upload step to the tutorial, and returns", async () => {
+  it("adds the cards behind a claim link to a new account, after how it works and the agreements", async () => {
     const backend = new MockBackend();
-    await backend.register({
-      name: "Sam",
-      email: "back@example.com",
-      password: "password123",
-    });
-    await backend.completeTutorial();
-    await backend.acceptPolicies(POLICIES);
-    renderAt("/onboarding/upload");
-    fireEvent.click(await screen.findByRole("link", { name: "Back" }));
+    const cards = [OFFLINE_SYNC, RATE_LIMITER];
+    const { claimToken } = await backend.uploadCards({ cards });
+    renderAt(`/claim/${claimToken}`);
+
+    // Signed out: the cards being added, and the way in.
     expect(
-      await screen.findByRole("heading", { name: "How surrender.AI works" }),
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "Create an account",
+      }),
     ).toBeInTheDocument();
-    // Already agreed, so nothing here points at the agreements
-    expect(screen.queryByText(/agreements/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
-    expect(await screen.findByText(UPLOAD_COMMAND)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("link", { name: "Back" }));
-    await screen.findByRole("heading", { name: "Upload your coding sessions" });
-    for (let i = 0; i < 5; i++)
-      fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    expect(await screen.findByText(UPLOAD_COMMAND)).toBeInTheDocument();
-  });
-
-  it("opens the upload steps again from Create more listings", async () => {
-    const backend = new MockBackend();
-    await readyListing(backend, "clm_more");
-    // A second upload with no repos yet adds nothing above the tasks
-    await backend.getClaimListing("clm_2_unfinished");
-    await backend.attachClaimToCurrentUser("clm_2_unfinished");
-    renderAt("/");
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Create more listings" }),
+    expect(cardsShown()).toEqual(titles(cards));
+    expect(screen.getAllByText("Self-reported")).toHaveLength(2);
+    expect(screen.queryByRole("link", { name: /Add offline/ })).toBeNull();
+    // What they come to together, above the list: the low ends added up, and the high ends.
+    const total = screen.getByText(
+      "Total estimated value · 2 task definitions",
+    ).parentElement!;
+    expect(total).toHaveTextContent(
+      formatUsdRange({
+        lowUsd: OFFLINE_SYNC.estimate.lowUsd + RATE_LIMITER.estimate.lowUsd,
+        highUsd: OFFLINE_SYNC.estimate.highUsd + RATE_LIMITER.estimate.highUsd,
+      }),
     );
-    expect(screen.queryByText(/No repos connected/)).not.toBeInTheDocument();
-    const dialog = screen.getByRole("dialog", {
-      name: "Upload your AI coding sessions",
-    });
-    expect(dialog).toHaveTextContent(UPLOAD_COMMAND);
-    expect(dialog).toHaveTextContent(UPLOAD_WARNING);
-    fireEvent.click(screen.getByRole("tab", { name: "Your agent" }));
-    expect(screen.getByText(AGENT_PROMPT)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
+    createAccount();
+    await seeHowItWorksAndAgree();
 
-  it("shows where the first upload stands until it has tasks", async () => {
-    const backend = new MockBackend();
-    const listing = await claimedListing(backend, "clm_first");
-    await backend.completeTutorial();
-    await backend.acceptPolicies(POLICIES);
-    renderAt("/");
+    // The profile shows them, newest first, each a link to its own page.
     expect(
-      await screen.findByRole("heading", { name: "Connect your repos" }),
+      await screen.findByRole("heading", { level: 1, name: "dev-patel" }),
     ).toBeInTheDocument();
+    await screen.findAllByRole("article");
+    expect(cardsShown()).toEqual(titles(cards));
     expect(
-      screen.queryByRole("button", { name: "Create more listings" }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("link", { name: new RegExp(OFFLINE_SYNC.task.title) }),
+    ).toHaveAttribute("href", `/c/${OFFLINE_SYNC.id}`);
+    expect(
+      screen.getByRole("link", { name: /^Task definitions/ }),
+    ).toHaveTextContent("Task definitions2");
+    expect(screen.queryByText(/request/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(INSTALL_COMMAND)).not.toBeInTheDocument();
+    expect(titles(await backend.listMyCards())).toEqual(titles(cards));
 
-    await backend.completeGitHubInstall(
-      install(listing.id, [listing.projects[0].id]),
-    );
-    await backend.startProcessing(listing.id);
+    // The link works once. Opened again, even by the account that used it, it has expired.
     cleanup();
-    renderAt("/");
+    renderAt(`/claim/${claimToken}`);
     expect(
-      await screen.findByRole("link", { name: "View progress" }),
-    ).toHaveAttribute("href", `/listings/${listing.id}/processing`);
-  });
-
-  it("has no buyer page", async () => {
-    renderAt("/l/surrender-abc123");
-    expect(
-      await screen.findByRole("link", { name: "Surrender your data" }),
+      await screen.findByRole("heading", { name: "This link has expired" }),
     ).toBeInTheDocument();
-  });
-
-  it("lists your listings on the main page, one tab per listing type", async () => {
-    const listing = await claimedListing(new MockBackend(), "clm_home");
-    renderAt("/");
     expect(
-      await screen.findByRole("heading", { name: "Your listings" }),
-    ).toBeInTheDocument();
-    const tabs = screen.getByRole("navigation", { name: "Listing types" });
-    expect(
-      await screen.findByRole("link", { name: "Choose repos" }),
-    ).toHaveAttribute("href", `/onboarding/${listing.id}/repos`);
-    expect(tabs.textContent).toBe("TasksProjects5Bounties");
-
-    fireEvent.click(screen.getByRole("link", { name: /^Projects/ }));
-    // Every project that was uploaded, and whether its repo is connected. No wanted list here.
-    for (const project of listing.projects)
-      expect(screen.getByText(project.name)).toBeInTheDocument();
-    expect(screen.getAllByText("Not connected")).toHaveLength(3);
-    expect(screen.getByText("Not on GitHub")).toBeInTheDocument();
-    expect(screen.getByText("No repo")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Choose repos on GitHub" }),
-    ).toBeInTheDocument();
-    for (const bounty of BOUNTIES)
-      expect(screen.queryByText(bounty.field)).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("link", { name: "Bounties" }));
-    expect(BOUNTIES_INTRO).toBe(
-      "Frontier tasks. Submit a solution and get paid immediately when the solution is verified.",
+      screen.queryByRole("button", { name: "Add to my profile" }),
+    ).toBeNull();
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(screen.getByRole("main")).toHaveTextContent(
+      "Run this again to get a new link.",
     );
-    expect(screen.getByText(BOUNTIES_INTRO)).toBeInTheDocument();
-    for (const bounty of BOUNTIES) {
-      const row = await screen.findByRole("link", {
-        name: new RegExp(bounty.field),
-      });
-      expect(row).toHaveAttribute("href", `/bounties/${bounty.id}`);
-      expect(row.textContent).toContain(formatUsd(bounty.rewardUsd));
+  });
+
+  it("adds cards to the account already signed in, with one button", async () => {
+    const backend = new MockBackend();
+    await account(backend);
+    await addCards(backend, [RATE_LIMITER]);
+    const { claimToken } = await backend.uploadCards({ cards: [OFFLINE_SYNC] });
+    renderAt(`/claim/${claimToken}`);
+    expect(
+      await screen.findByRole("heading", { name: "Add 1 task definition" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("sam@example.com")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add to my profile" }));
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "sam-rivera" }),
+    ).toBeInTheDocument();
+    await screen.findAllByRole("article");
+    expect(cardsShown()).toEqual(titles([OFFLINE_SYNC, RATE_LIMITER]));
+  });
+
+  it("signs in from a claim link, and says so when the cards are someone else's", async () => {
+    const backend = new MockBackend();
+    await account(backend);
+    const token = await addCards(backend, [OFFLINE_SYNC]);
+    await backend.logout();
+    await account(backend, "jordan@example.com", "jordan-kim");
+    await backend.logout();
+
+    // A link someone already used has expired for a signed-out visitor: no task definitions, no form.
+    renderAt(`/claim/${token}`);
+    expect(
+      await screen.findByRole("heading", { name: "This link has expired" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
+    cleanup();
+
+    // The same card uploaded again, claimed by a different account.
+    const again = await backend.uploadCards({ cards: [OFFLINE_SYNC] });
+    renderAt(`/claim/${again.claimToken}`);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Already have an account? Sign in",
+      }),
+    );
+    fireEvent.change(screen.getByLabelText("Email"), {
+      target: { value: "jordan@example.com" },
+    });
+    fireEvent.change(screen.getByLabelText("Password"), {
+      target: { value: PASSWORD },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(
+      await screen.findByText(
+        "These task definitions are already on another profile.",
+      ),
+    ).toBeInTheDocument();
+    expect(await backend.listMyCards()).toEqual([]);
+  });
+
+  it("reads cards from a `#cards=` link, and refuses a link that doesn't work", async () => {
+    const encoded = fragment({ cards: [RATE_LIMITER] });
+    renderAt(`/claim/ccl_local_preview#cards=${encoded}`);
+    expect(
+      await screen.findByRole("heading", { name: "Create an account" }),
+    ).toBeInTheDocument();
+    expect(cardsShown()).toEqual([RATE_LIMITER.task.title]);
+    cleanup();
+
+    // In the demo, a link nobody uploaded holds the demo cards.
+    renderAt("/claim/ccl_demo_link");
+    expect(
+      await screen.findByRole("heading", { name: "Create an account" }),
+    ).toBeInTheDocument();
+    expect(cardsShown()).toHaveLength(5);
+    cleanup();
+
+    for (const path of [
+      "/claim/clm_old_upload",
+      `/claim/ccl_broken_cards#cards=${fragment({ cards: [{ id: "tc_1" }] })}`,
+    ]) {
+      renderAt(path);
+      expect(
+        await screen.findByRole("heading", { name: "This link doesn't work" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("Run this again to get a new link."),
+      ).toBeInTheDocument();
+      expect(screen.getByText("pittari")).toBeInTheDocument();
+      expect(screen.queryByRole("article")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Email")).not.toBeInTheDocument();
+      cleanup();
     }
   });
 
-  it("lists your projects once each, and connects repos on GitHub", async () => {
+  it("opens a card full size for its owner: copy its link, read its requests, delete it", async () => {
     const backend = new MockBackend();
-    const { listing } = await readyListing(backend, "clm_projects");
-    renderAt("/projects");
-    await screen.findByText(listing.projects[0].name);
-    expect(screen.getAllByLabelText("Connected")).toHaveLength(1);
+    const sam = await account(backend);
+    await addCards(backend, [OFFLINE_SYNC, RATE_LIMITER]);
+    await backend.sendCardRequest(OFFLINE_SYNC.id, {
+      name: "Ada Park",
+      email: "ada@lab.example",
+      message: "Can we buy this task?\nWe'd need it this month.",
+    });
+    renderAt("/");
 
-    // Connecting one more on GitHub comes back here
-    const added = listing.projects.find((r) => r.onGitHub && !r.connected)!;
+    // The list says which card has a request.
+    const row = await screen.findByRole("article", {
+      name: OFFLINE_SYNC.task.title,
+    });
+    expect(within(row).getByText("1 request")).toBeInTheDocument();
+    expect(
+      within(
+        screen.getByRole("article", { name: RATE_LIMITER.task.title }),
+      ).queryByText(/request/),
+    ).not.toBeInTheDocument();
     fireEvent.click(
-      screen.getByRole("button", { name: "Add more repos on GitHub" }),
-    );
-    fireEvent.click(
-      await screen.findByRole("checkbox", {
-        name: new RegExp(added.name.split("/")[1]),
+      within(screen.getByRole("main")).getByRole("button", {
+        name: "Copy profile link",
       }),
     );
-    fireEvent.click(
-      screen.getByRole("button", { name: /^(Install|Save|Update)/ }),
-    );
-    expect(await screen.findAllByLabelText("Connected")).toHaveLength(2);
-
-    // A second upload of the same projects does not show them twice, or lose the connection
-    await backend.getClaimListing("clm_second_upload");
-    await backend.attachClaimToCurrentUser("clm_second_upload");
-    cleanup();
-    renderAt("/projects");
-    expect(await screen.findAllByText(added.name)).toHaveLength(1);
-    expect(screen.getAllByLabelText("Connected")).toHaveLength(2);
-    expect(
-      screen.getByRole("navigation", { name: "Listing types" }).textContent,
-    ).toBe("Tasks5Projects5Bounties");
-  });
-
-  it("deletes a project from Settings, and its tasks with it", async () => {
-    const backend = new MockBackend();
-    const { listing } = await readyListing(backend, "clm_settings");
-    const project = listing.projects.find((p) => p.connected)!;
-    renderAt("/settings");
-    const button = { name: `Delete ${project.name}` };
-    fireEvent.click(await screen.findByRole("button", button));
-    const dialog = screen.getByRole("dialog", {
-      name: "Delete this project from surrender.AI?",
-    });
-    expect(dialog.textContent).toContain(project.name);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect((await backend.getListing(listing.id)).tasks).toHaveLength(5);
-
-    fireEvent.click(screen.getByRole("button", button));
-    fireEvent.click(screen.getByRole("button", { name: "Delete project" }));
     await waitFor(() =>
-      expect(screen.queryByRole("button", button)).not.toBeInTheDocument(),
+      expect(copied).toEqual([`${window.location.origin}/u/${sam.profileId}`]),
     );
+    fireEvent.click(row);
+
+    // Full size: the summary and the footer are back.
+    expect(
+      await screen.findByText(OFFLINE_SYNC.task.summary),
+    ).toBeInTheDocument();
+    // Under it, every acceptance criterion, in order.
+    const criteria = screen.getByRole("region", {
+      name: /^Acceptance criteria/,
+    });
+    expect(
+      within(criteria).getByRole("heading", { level: 2 }),
+    ).toHaveTextContent(/^Acceptance criteria\s*5$/);
+    expect(
+      within(criteria)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(OFFLINE_SYNC.task.acceptanceCriteria);
+    expect(screen.getByText("pittari.com")).toBeInTheDocument();
+    expect(cardsShown()).toEqual([OFFLINE_SYNC.task.title]);
+    expect(
+      screen.getByRole("link", { name: "Task definitions" }),
+    ).toHaveAttribute("href", "/");
+    expect(
+      screen.queryByRole("button", { name: "Ask to buy this task" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
+    expect(
+      await screen.findByRole("button", { name: "Copied" }),
+    ).toBeInTheDocument();
+    expect(copied[1]).toBe(`${window.location.origin}/c/${OFFLINE_SYNC.id}`);
+    expect(copied[1]).not.toMatch(/sam|@/);
+
+    const requests = await screen.findByRole("region", { name: /^Requests/ });
+    const request = await within(requests).findByRole("listitem");
+    expect(within(request).getByText("Ada Park")).toBeInTheDocument();
+    expect(
+      within(request).getByRole("link", { name: "ada@lab.example" }),
+    ).toHaveAttribute("href", "mailto:ada@lab.example");
+    expect(
+      within(request).getByText(
+        /Can we buy this task\?\s+We'd need it this month\./,
+      ),
+    ).toBeInTheDocument();
+    expect(request.querySelector("time")).toHaveTextContent(
+      /^[A-Z][a-z]{2} \d{1,2}, \d{4}$/,
+    );
+
+    // Delete asks first.
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    let dialog = screen.getByRole("dialog", {
+      name: "Delete this task definition?",
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: /^Delete / })).toHaveLength(5);
-    expect((await backend.getListing(listing.id)).tasks).toEqual([]);
+    expect(await backend.listMyCards()).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    dialog = screen.getByRole("dialog", {
+      name: "Delete this task definition?",
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Delete task definition" }),
+    );
+
+    // Back on the profile, without it.
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "sam-rivera" }),
+    ).toBeInTheDocument();
+    await screen.findAllByRole("article");
+    expect(cardsShown()).toEqual([RATE_LIMITER.task.title]);
+    expect(titles(await backend.listMyCards())).toEqual([
+      RATE_LIMITER.task.title,
+    ]);
+    cleanup();
+    renderAt(`/c/${OFFLINE_SYNC.id}`);
+    expect(
+      await screen.findByRole("heading", { name: "Task definition not found" }),
+    ).toBeInTheDocument();
   });
 
-  it("deletes the account only once you type it out", async () => {
+  it("says so when a card has no requests yet, and shows nothing for criteria it doesn't have", async () => {
     const backend = new MockBackend();
-    await readyListing(backend, "clm_goodbye");
+    await account(backend);
+    const bare = {
+      ...RATE_LIMITER,
+      task: { ...RATE_LIMITER.task, acceptanceCriteria: [] },
+    };
+    await addCards(backend, [bare]);
+    renderAt(`/c/${RATE_LIMITER.id}`);
+    expect(await screen.findByText("No requests yet")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/acceptance criteria/i);
+  });
+
+  it("shows a card to anyone with its link, and sends its owner a request", async () => {
+    const backend = new MockBackend();
+    const sam = await account(backend);
+    await addCards(backend);
+    await backend.logout();
+    renderAt(`/c/${RATE_LIMITER.id}`);
+
+    const card = await screen.findByRole("article", {
+      name: RATE_LIMITER.task.title,
+    });
+    expect(within(card).getByText("Codex · GPT-6.2 Astra")).toBeInTheDocument();
+    expect(within(card).getByText("91")).toBeInTheDocument();
+    expect(within(card).getByText("Estimated value")).toBeInTheDocument();
+    for (const criterion of RATE_LIMITER.task.acceptanceCriteria)
+      expect(screen.getByText(criterion)).toBeInTheDocument();
+    // A visitor gets none of the owner's controls, and never the owner's email.
+    for (const name of ["Copy link", "Delete"])
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: /Requests/ })).toBeNull();
+    expect(document.body.textContent).not.toContain("sam@example.com");
+    expect(screen.getByRole("link", { name: "sam-rivera" })).toHaveAttribute(
+      "href",
+      `/u/${sam.profileId}`,
+    );
+    // Signed out, the corner holds a small way in.
+    expect(
+      screen.getByRole("link", { name: "Get your own quote" }),
+    ).toHaveAttribute("href", "/start");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Ask to buy this task" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Ask to buy this task" });
+    const field = (label: string) => within(dialog).getByLabelText(label);
+    for (const label of ["Name", "Email", "Message"])
+      expect(field(label)).toBeRequired();
+    fireEvent.change(field("Name"), { target: { value: "Ada Park" } });
+    fireEvent.change(field("Email"), { target: { value: "ada@lab.example" } });
+    // The backend's answer is shown when it refuses.
+    fireEvent.change(field("Message"), { target: { value: "   " } });
+    fireEvent.submit(field("Message").closest("form")!);
+    expect(
+      await within(dialog).findByText("Enter your name, email and a message."),
+    ).toBeInTheDocument();
+    fireEvent.change(field("Message"), {
+      target: { value: "We'd like to buy this task." },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Send to sam-rivera" }),
+    );
+
+    expect(await screen.findByText("Request sent")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Ask to buy this task" }),
+    ).not.toBeInTheDocument();
+    cleanup();
+
+    // The owner sees it on the profile and on the card.
+    await backend.login({ email: "sam@example.com", password: PASSWORD });
+    renderAt("/");
+    const row = await screen.findByRole("article", {
+      name: RATE_LIMITER.task.title,
+    });
+    expect(within(row).getByText("1 request")).toBeInTheDocument();
+    fireEvent.click(row);
+    const requests = await screen.findByRole("region", { name: /^Requests/ });
+    expect(
+      await within(requests).findByText("We'd like to buy this task."),
+    ).toBeInTheDocument();
+    expect(within(requests).getByText("Ada Park")).toBeInTheDocument();
+  });
+
+  it("shows a profile to anyone with its link: the name and the cards", async () => {
+    const backend = new MockBackend();
+    const sam = await account(backend);
+    await addCards(backend);
+    await backend.sendCardRequest(OFFLINE_SYNC.id, {
+      name: "Ada",
+      email: "ada@lab.example",
+      message: "Hello",
+    });
+    await backend.logout();
+    renderAt(`/u/${sam.profileId}`);
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "sam-rivera" }),
+    ).toBeInTheDocument();
+    expect(cardsShown()).toEqual(titles(DEMO_CARDS));
+    // Nothing of the account but its name: no email, no requests, no tabs.
+    expect(document.body.textContent).not.toMatch(/@|request/i);
+    expect(screen.queryByRole("navigation", { name: "Profile" })).toBeNull();
+    expect(
+      screen.getByRole("link", { name: "Get your own quote" }),
+    ).toHaveAttribute("href", "/start");
+    fireEvent.click(
+      screen.getByRole("link", { name: new RegExp(RATE_LIMITER.task.title) }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Ask to buy this task" }),
+    ).toBeInTheDocument();
+    cleanup();
+
+    renderAt("/u/p_nobody");
+    expect(
+      await screen.findByRole("heading", { name: "Profile not found" }),
+    ).toBeInTheDocument();
+    cleanup();
+
+    // Another signed-in person sees the same page, with their own menu.
+    await account(backend, "jordan@example.com", "jordan-kim");
+    renderAt(`/u/${sam.profileId}`);
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "sam-rivera" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Menu" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "Get your own quote" }),
+    ).toBeNull();
+    cleanup();
+    renderAt(`/c/${OFFLINE_SYNC.id}`);
+    expect(
+      await screen.findByRole("button", { name: "Ask to buy this task" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+  });
+
+  it("lists the bounties on their own tab of the profile", async () => {
+    await account(new MockBackend());
+    renderAt("/");
+    const tabs = await screen.findByRole("navigation", { name: "Profile" });
+    expect(
+      within(tabs)
+        .getAllByRole("link")
+        .map((tab) => [tab.textContent, tab.getAttribute("href")]),
+    ).toEqual([
+      ["Task definitions", "/"],
+      ["Bounties", "/bounties"],
+    ]);
+    expect(
+      within(tabs).getByRole("link", { name: "Task definitions" }),
+    ).toHaveAttribute("aria-current", "page");
+    fireEvent.click(within(tabs).getByRole("link", { name: "Bounties" }));
+
+    const rows = await within(screen.getByRole("main")).findAllByRole(
+      "listitem",
+    );
+    expect(rows).toHaveLength(BOUNTIES.length);
+    BOUNTIES.forEach((bounty, i) => {
+      expect(rows[i]).toHaveTextContent(bounty.title);
+      expect(rows[i]).toHaveTextContent(bounty.field);
+      expect(rows[i]).toHaveTextContent(formatUsd(bounty.rewardUsd));
+      expect(within(rows[i]).getByRole("link")).toHaveAttribute(
+        "href",
+        `/bounties/${bounty.id}`,
+      );
+    });
+    expect(
+      within(tabs).getByRole("link", { name: "Bounties" }),
+    ).toHaveAttribute("aria-current", "page");
+    // The list explains itself: no paragraph above it.
+    expect(screen.getByRole("main").querySelectorAll("p")).toHaveLength(0);
+  });
+
+  it("shows a bounty's task and every criterion a solution must meet", async () => {
+    await account(new MockBackend());
+    const bounty = BOUNTIES[0];
+    renderAt(`/bounties/${bounty.id}`);
+    expect(
+      await screen.findByRole("heading", { name: bounty.title }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(bounty.description)).toBeInTheDocument();
+    expect(screen.getByText(formatUsd(bounty.rewardUsd))).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Acceptance criteria" }),
+    ).toBeInTheDocument();
+    for (const criterion of bounty.criteria)
+      expect(screen.getByText(criterion)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Bounties" })).toHaveAttribute(
+      "href",
+      "/bounties",
+    );
+
+    cleanup();
+    renderAt("/bounties/no-such-bounty");
+    expect(
+      await screen.findByRole("navigation", { name: "Profile" }),
+    ).toBeInTheDocument();
+  });
+
+  it("submits one of your task cards to a bounty, and withdraws it", async () => {
+    const backend = new MockBackend();
+    await account(backend);
+    await addCards(backend);
+    const bounty = BOUNTIES[6];
+    const card = DEMO_CARDS[2];
+    renderAt(`/bounties/${bounty.id}`);
+
+    expect(
+      await screen.findByRole("heading", { name: "Choose a task definition" }),
+    ).toBeInTheDocument();
+    const submit = await screen.findByRole("button", {
+      name: "Submit for review",
+    });
+    expect(submit).toBeDisabled();
+    // A search box over the cards they already have
+    const search = screen.getByRole("combobox", {
+      name: "Choose a task definition",
+    });
+    expect(screen.queryByRole("option")).not.toBeInTheDocument();
+    fireEvent.focus(search);
+    expect(
+      screen.getAllByRole("option").map((option) => option.textContent),
+    ).toEqual(
+      DEMO_CARDS.map(
+        (c) => `${c.task.title}${c.agent.harnessName} · ${c.agent.modelName}`,
+      ),
+    );
+    fireEvent.change(search, { target: { value: "no such card" } });
+    expect(
+      screen.getByText("No matching task definitions"),
+    ).toBeInTheDocument();
+    // By agent as well as by title
+    fireEvent.change(search, { target: { value: "hermes" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    fireEvent.change(search, {
+      target: { value: card.task.title.slice(5, 20).toUpperCase() },
+    });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(search).toHaveValue(card.task.title);
+    expect(screen.queryByRole("option")).not.toBeInTheDocument();
+    fireEvent.click(submit);
+
+    expect(
+      await screen.findByRole("heading", { name: "Your submission" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(card.task.title)).toBeInTheDocument();
+    expect(screen.getByText("In review")).toBeInTheDocument();
+    expect((await new MockBackend().getBounty(bounty.id)).submission).toEqual(
+      expect.objectContaining({ cardId: card.id, status: "in_review" }),
+    );
+
+    // The list shows where it stands.
+    cleanup();
+    renderAt("/bounties");
+    const row = await screen.findByRole("link", {
+      name: new RegExp(bounty.field),
+    });
+    expect(row.textContent).toContain("In review");
+
+    cleanup();
+    renderAt(`/bounties/${bounty.id}`);
+    fireEvent.click(await screen.findByRole("button", { name: "Withdraw" }));
+    expect(
+      await screen.findByRole("button", { name: "Submit for review" }),
+    ).toBeInTheDocument();
+    expect(
+      (await new MockBackend().getBounty(bounty.id)).submission,
+    ).toBeNull();
+  });
+
+  it("only ever offers cards you already have", async () => {
+    await account(new MockBackend());
+    renderAt(`/bounties/${BOUNTIES[0].id}`);
+    fireEvent.focus(
+      await screen.findByRole("combobox", { name: "Choose a task definition" }),
+    );
+    expect(screen.getByText("No task definitions yet")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Your profile" })).toHaveAttribute(
+      "href",
+      "/",
+    );
+    expect(screen.queryByRole("option")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Submit for review" }),
+    ).toBeDisabled();
+  });
+
+  it("has one bounty per kind of codebase, each with a full checklist", () => {
+    expect(BOUNTIES.map((b) => b.field)).toEqual([
+      "Chip design",
+      "Embedded firmware and PCB design",
+      "RF, antennas and electromagnetics",
+      "ML systems and kernels",
+      "Guidance, navigation and control",
+      "Applied cryptography",
+      "Formal methods",
+      "Licensed vulnerability research",
+      "Robotics control and planning",
+      "Structural analysis and FEM",
+      "Advanced math and physics",
+    ]);
+    expect(new Set(BOUNTIES.map((b) => b.id)).size).toBe(BOUNTIES.length);
+    for (const bounty of BOUNTIES) {
+      expect(bounty.criteria.length).toBeGreaterThanOrEqual(9);
+      expect(new Set(bounty.criteria).size).toBe(bounty.criteria.length);
+      expect(bounty.rewardUsd).toBeGreaterThan(0);
+      const words = [bounty.title, bounty.description, ...bounty.criteria];
+      expect(words.join(" ")).not.toMatch(/—|\$/);
+    }
+  });
+
+  it("keeps only the account in Settings, and deletes it only once you type it out", async () => {
+    const backend = new MockBackend();
+    const sam = await account(backend);
+    await addCards(backend);
     renderAt("/settings");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Settings" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText("sam@example.com")).toBeInTheDocument();
+    // Nothing about projects or uploads is left on it.
+    expect(screen.getByRole("main").textContent).not.toMatch(
+      /project|upload|listing|repo/i,
+    );
     const zone = await screen.findByRole("region", { name: "Danger zone" });
     expect(zone.textContent).toContain(
-      "Your account and all listings and data associated with it will be deleted.",
+      "Your account, task definitions and requests will be deleted.",
     );
     fireEvent.click(
       within(zone).getByRole("button", { name: "Delete my account" }),
@@ -1386,233 +2065,38 @@ describe("portal", () => {
     ).toBeInTheDocument();
     expect(await backend.getCurrentUser()).toBeNull();
 
+    // Its cards and its profile went with it.
+    cleanup();
+    renderAt(`/c/${OFFLINE_SYNC.id}`);
+    expect(
+      await screen.findByRole("heading", { name: "Task definition not found" }),
+    ).toBeInTheDocument();
+    cleanup();
+    renderAt(`/u/${sam.profileId}`);
+    expect(
+      await screen.findByRole("heading", { name: "Profile not found" }),
+    ).toBeInTheDocument();
     cleanup();
     renderAt("/settings");
     expect(
-      await screen.findByRole("heading", { name: "Sign in" }),
+      await screen.findByRole("heading", { name: "Create your account" }),
     ).toBeInTheDocument();
   });
 
-  it("shows a bounty's task and every criterion a solution must meet", async () => {
-    await claimedListing(new MockBackend(), "clm_bounty");
-    const bounty = BOUNTIES[0];
-    renderAt(`/bounties/${bounty.id}`);
-    expect(
-      await screen.findByRole("heading", { name: bounty.title }),
-    ).toBeInTheDocument();
-    expect(screen.getByText(bounty.description)).toBeInTheDocument();
-    expect(screen.getByText(formatUsd(bounty.rewardUsd))).toBeInTheDocument();
-    expect(
-      screen.getByRole("heading", { name: "Acceptance criteria" }),
-    ).toBeInTheDocument();
-    for (const criterion of bounty.criteria)
-      expect(screen.getByText(criterion)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Bounties" })).toHaveAttribute(
-      "href",
-      "/bounties",
-    );
-
-    cleanup();
-    renderAt("/bounties/no-such-bounty");
-    expect(await screen.findByText(BOUNTIES_INTRO)).toBeInTheDocument();
-  });
-
-  it("submits one of your uploaded tasks to a bounty, and withdraws it", async () => {
-    const backend = new MockBackend();
-    const { listing } = await readyListing(backend, "clm_submit");
-    const bounty = BOUNTIES[6];
-    const task = listing.tasks[0];
-    renderAt(`/bounties/${bounty.id}`);
-
-    expect(
-      await screen.findByRole("heading", { name: "Choose a task" }),
-    ).toBeInTheDocument();
-    const submit = await screen.findByRole("button", {
-      name: "Submit for review",
-    });
-    expect(submit).toBeDisabled();
-    // A search box over the tasks they already have
-    const search = screen.getByRole("combobox", { name: "Choose a task" });
-    expect(screen.queryByRole("option")).not.toBeInTheDocument();
-    fireEvent.focus(search);
-    expect(screen.getAllByRole("option")).toHaveLength(listing.tasks.length);
-    fireEvent.change(search, { target: { value: "no such task" } });
-    expect(screen.getByText("No matching tasks")).toBeInTheDocument();
-    fireEvent.change(search, {
-      target: { value: task.title.slice(4, 18).toUpperCase() },
-    });
-    expect(screen.getAllByRole("option")).toHaveLength(1);
-    fireEvent.keyDown(search, { key: "Enter" });
-    expect(search).toHaveValue(task.title);
-    expect(screen.queryByRole("option")).not.toBeInTheDocument();
-    fireEvent.click(submit);
-
-    expect(
-      await screen.findByRole("heading", { name: "Your submission" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText(task.title)).toBeInTheDocument();
-    expect(screen.getByText("In review")).toBeInTheDocument();
-    expect((await new MockBackend().getBounty(bounty.id)).submission).toEqual(
-      expect.objectContaining({
-        taskId: task.id,
-        listingId: listing.id,
-        status: "in_review",
-      }),
-    );
-
-    // The list shows where it stands.
-    cleanup();
-    renderAt("/bounties");
-    const row = await screen.findByRole("link", {
-      name: new RegExp(bounty.field),
-    });
-    expect(row.textContent).toContain("In review");
-
-    cleanup();
-    renderAt(`/bounties/${bounty.id}`);
-    fireEvent.click(await screen.findByRole("button", { name: "Withdraw" }));
-    expect(
-      await screen.findByRole("button", { name: "Submit for review" }),
-    ).toBeInTheDocument();
-    expect(
-      (await new MockBackend().getBounty(bounty.id)).submission,
-    ).toBeNull();
-  });
-
-  it("only ever offers tasks you already have, never an upload", async () => {
-    await claimedListing(new MockBackend(), "clm_no_tasks");
-    renderAt(`/bounties/${BOUNTIES[0].id}`);
-    fireEvent.focus(
-      await screen.findByRole("combobox", { name: "Choose a task" }),
-    );
-    expect(screen.getByText("No tasks yet")).toBeInTheDocument();
-    expect(screen.queryByRole("option")).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Submit for review" }),
-    ).toBeDisabled();
-    expect(screen.queryByText(UPLOAD_COMMAND)).not.toBeInTheDocument();
-  });
-
-  it("has one bounty per kind of codebase, each with a full checklist", () => {
-    expect(BOUNTIES.map((b) => b.field)).toEqual([
-      "Chip design",
-      "Embedded firmware and PCB design",
-      "RF, antennas and electromagnetics",
-      "ML systems and kernels",
-      "Guidance, navigation and control",
-      "Applied cryptography",
-      "Formal methods",
-      "Licensed vulnerability research",
-      "Robotics control and planning",
-      "Structural analysis and FEM",
-      "Advanced math and physics",
-    ]);
-    expect(new Set(BOUNTIES.map((b) => b.id)).size).toBe(BOUNTIES.length);
-    for (const bounty of BOUNTIES) {
-      expect(bounty.criteria.length).toBeGreaterThanOrEqual(9);
-      expect(new Set(bounty.criteria).size).toBe(bounty.criteria.length);
-      expect(bounty.rewardUsd).toBeGreaterThan(0);
-      const words = [bounty.title, bounty.description, ...bounty.criteria];
-      expect(words.join(" ")).not.toMatch(/\u2014|\$/);
-    }
-  });
-
-  it("keeps bounties and projects behind sign in", async () => {
-    renderAt("/bounties");
-    expect(
-      await screen.findByRole("heading", { name: "Sign in" }),
-    ).toBeInTheDocument();
-    cleanup();
-    renderAt(`/bounties/${BOUNTIES[0].id}`);
-    expect(
-      await screen.findByRole("heading", { name: "Sign in" }),
-    ).toBeInTheDocument();
-  });
-
-  it("explains how it works, in order, before anything is agreed or installed", async () => {
+  it("takes a quote request for data that isn't code, then returns to how it works", async () => {
     await new MockBackend().register({
-      name: "Jordan Kim",
+      username: "jordan",
       email: "jordan@example.com",
-      password: "password123",
-    });
-    // The CLI step and the agreements both lead back here until it has been seen.
-    renderAt("/onboarding/upload");
-    expect(
-      await screen.findByRole("heading", {
-        name: "Upload your coding sessions",
-      }),
-    ).toBeInTheDocument();
-    cleanup();
-    renderAt("/onboarding/agreements");
-    expect(
-      await screen.findByRole("heading", {
-        name: "Upload your coding sessions",
-      }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("list", { name: "Step 2 of 7" }),
-    ).toBeInTheDocument();
-
-    const titles = [
-      "Upload your coding sessions",
-      "Get an initial quote",
-      "We build tasks from your data",
-      "Get paid in 3-7 days",
-      "Get paid again when your tasks sell",
-      "You stay in control",
-    ];
-    for (const [i, title] of titles.entries()) {
-      expect(
-        await screen.findByRole("heading", { name: title }),
-      ).toBeInTheDocument();
-      // One title over every slide, and one tracker: the setup steps at the top.
-      expect(
-        screen.getByRole("heading", {
-          level: 1,
-          name: "How surrender.AI works",
-        }),
-      ).toBeInTheDocument();
-      expect(screen.getAllByRole("list", { name: /^Step/ })).toHaveLength(1);
-      expect(
-        screen.queryByRole("button", { name: /^Go to/ }),
-      ).not.toBeInTheDocument();
-      if (i < titles.length - 1)
-        fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    }
-    fireEvent.click(screen.getByRole("button", { name: "Review agreements" }));
-    expect(
-      await screen.findByRole("heading", { name: "Review agreements" }),
-    ).toBeInTheDocument();
-
-    // Seen but not agreed: the CLI step still leads to the agreements.
-    cleanup();
-    renderAt("/onboarding/upload");
-    expect(
-      await screen.findByRole("heading", { name: "Review agreements" }),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(UPLOAD_COMMAND)).not.toBeInTheDocument();
-  });
-
-  it("takes a quote request for data that isn't code, then returns to the same step", async () => {
-    await new MockBackend().register({
-      name: "jordan",
-      email: "jordan@example.com",
-      password: "password123",
+      password: PASSWORD,
     });
     renderAt("/onboarding/how-it-works");
-    const firstStep = () =>
-      screen.findByRole("heading", { name: "Upload your coding sessions" });
+    const howItWorks = () =>
+      screen.findByRole("heading", { name: HOW_IT_WORKS });
     const notCode = () =>
-      screen.queryByRole("button", { name: "My data isn't code" });
-    await firstStep();
-
-    // Only the first screen offers it.
-    expect(notCode()).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
-    await screen.findByRole("heading", { name: "Get an initial quote" });
-    expect(notCode()).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    await firstStep();
+      screen.queryByRole("button", {
+        name: "Request a quote for a custom dataset",
+      });
+    await howItWorks();
     fireEvent.click(notCode()!);
 
     expect(
@@ -1658,11 +2142,13 @@ describe("portal", () => {
     send();
 
     // Back where they were, with setup still open to them.
-    await firstStep();
+    await howItWorks();
     expect(screen.getByText(QUOTE_REQUESTED)).toBeInTheDocument();
     expect(notCode()).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Next" })).toBeEnabled();
-    const saved = JSON.parse(localStorage.getItem("surrender_mock_state_v2")!);
+    expect(
+      screen.getByRole("button", { name: "Review agreements" }),
+    ).toBeEnabled();
+    const saved = JSON.parse(localStorage.getItem(STATE_KEY)!);
     expect(Object.values(saved.quoteRequests)).toEqual([
       {
         fullName: "Jordan Kim",
@@ -1677,362 +2163,19 @@ describe("portal", () => {
     // Still there after a reload, and the form isn't offered twice.
     cleanup();
     renderAt("/onboarding/quote");
-    await firstStep();
+    await howItWorks();
     expect(screen.getByText(QUOTE_REQUESTED)).toBeInTheDocument();
   });
 
-  it("takes someone who ran the CLI first through the same steps before repos", async () => {
-    renderAt("/claim/clm_cli_first");
+  it("lets someone who is set up read how it works again, and go straight back", async () => {
+    await account(new MockBackend());
+    renderAt("/onboarding/how-it-works");
     expect(
-      await screen.findByRole("heading", { name: "Sessions uploaded" }),
+      await screen.findByRole("heading", { name: HOW_IT_WORKS }),
     ).toBeInTheDocument();
-    createAccount();
-    await seeHowItWorksAndAgree();
-    // Their upload is waiting, so there is no CLI step to send them to.
-    expect(
-      await screen.findByRole("heading", {
-        name: "Choose repos surrender.AI can read",
-      }),
-    ).toBeInTheDocument();
-  });
-
-  it("walks from the CLI link to a ready listing, choosing repos on GitHub", async () => {
-    await walkToRepos("clm_ui_flow");
-
-    // The repo on another host cannot be connected, and is left out of the estimate
-    expect(screen.getByText("Not on GitHub")).toBeInTheDocument();
-    expect(screen.getByText("$250 - $2,520")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Continue" }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Choose repos on GitHub" }),
-    );
-
-    // GitHub's own screen (a demo stand-in here) is where repos are picked
-    expect(
-      await screen.findByRole("heading", { name: "Install surrender.AI" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("checkbox", { name: /internal-ledger-svc/ }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: /canvas-diff-workbench/ }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Install" }));
-
-    // Back in surrender.AI: the two picked repos are connected and the estimate follows
-    expect(
-      await screen.findByRole("heading", { name: "Repo access" }),
-    ).toBeInTheDocument();
-    expect(screen.getAllByLabelText("Connected")).toHaveLength(2);
-    expect(screen.getByText("Not connected")).toBeInTheDocument();
-    expect(screen.getByText("$210 - $2,110")).toBeInTheDocument();
-    // One repo is left, so choosing it is offered first, and going on without it asks first
-    expect(
-      screen
-        .getAllByRole("button")
-        .map((b) => b.textContent)
-        .slice(-2),
-    ).toEqual(["Add more repos on GitHub", "Continue"]);
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    const warning = screen.getByRole("dialog", { name: "Are you sure?" });
-    expect(warning).toHaveTextContent(
-      "Projects without connected repositories don't qualify for payment.",
-    );
-    fireEvent.click(within(warning).getByRole("button", { name: "Go back" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    fireEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", {
-        name: "Continue",
-      }),
-    );
-
-    // Processing shows the same estimate
-    expect(await screen.findByText("Checking uploads")).toBeInTheDocument();
-    expect(screen.getByText("$210 - $2,110")).toBeInTheDocument();
-    expect(screen.getByText("dev@example.com")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Skip ahead" }));
-
-    // The main page: every task, nothing listed yet, and no buyer link or inbox
     expect(
-      await screen.findByRole("heading", { name: "Your listings" }),
+      await screen.findByRole("heading", { level: 1, name: "sam-rivera" }),
     ).toBeInTheDocument();
-    expect(
-      await screen.findByRole("columnheader", { name: "Task" }),
-    ).toBeInTheDocument();
-    // Prices sit on tasks now: one per row, and the total is the seller's share of them.
-    const built = Object.values<Listing>(
-      JSON.parse(localStorage.getItem("surrender_mock_state_v2")!).listings,
-    )[0];
-    expect(built.tasks).toHaveLength(5);
-    expect(
-      screen.getByRole("columnheader", { name: "Est. sale price" }),
-    ).toBeInTheDocument();
-    // A task shows its languages, difficulty and price, then the problem, the
-    // seller's contributions and each file changed. No tests.
-    expect(
-      screen.getByRole("columnheader", { name: "Languages" }),
-    ).toBeInTheDocument();
-    expect(screen.getAllByRole("list", { name: "Languages" })).toHaveLength(5);
-    fireEvent.click(
-      screen.getByRole("button", { name: /cursor desync/, expanded: false }),
-    );
-    for (const name of ["Problem", "Your contributions", "Files changed"])
-      expect(screen.getByRole("heading", { name })).toBeInTheDocument();
-    expect(
-      screen.queryByRole("heading", { name: "Tests" }),
-    ).not.toBeInTheDocument();
-    expect(screen.getAllByText("CSS").length).toBeGreaterThan(0);
-    const file = screen.getByText("src/diff/pane.css").closest("li")!;
-    expect(file.textContent).toBe("src/diff/pane.css+4 −2");
-    // What a buyer would see of it, one click away
-    fireEvent.click(screen.getByRole("button", { name: "Buyer sample" }));
-    expect(
-      screen.getByRole("dialog", { name: "Buyer sample" }),
-    ).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: /cursor desync/, expanded: true }),
-    );
-    for (const { estimate } of built.tasks)
-      expect(
-        screen.getAllByText(formatUsdRange(estimate)).length,
-      ).toBeGreaterThan(0);
-    expect(
-      screen.getByText(formatUsdRange(built.estimate)),
-    ).toBeInTheDocument();
-    expect(screen.queryByText(/per 1M tokens/)).not.toBeInTheDocument();
-
-    // Deleting is out of the way: three dots, Settings
-    expect(
-      screen.queryByRole("button", { name: /Delete/ }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
-    expect(
-      await screen.findByRole("heading", { name: "Settings" }),
-    ).toBeInTheDocument();
-    expect(
-      await screen.findByRole("button", {
-        name: "Delete personal-dev/raft-kv-engine",
-      }),
-    ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("link", { name: "Back" }));
-    expect(
-      await screen.findByRole("heading", { name: "Your listings" }),
-    ).toBeInTheDocument();
-    expect(
-      await screen.findByRole("columnheader", { name: "Listed" }),
-    ).toBeInTheDocument();
-    // Each task has its own switch, all off, and no switch covers the whole listing.
-    expect(
-      screen.getByRole("columnheader", { name: "Listed" }),
-    ).toBeInTheDocument();
-    const switches = screen.getAllByRole("switch");
-    expect(switches).toHaveLength(5);
-    for (const each of switches)
-      expect(each).toHaveAttribute("aria-checked", "false");
-    expect(screen.queryByText(/Offer my tasks/)).not.toBeInTheDocument();
-    const name = /^Listed: Eliminate cursor desync/;
-    fireEvent.click(screen.getByRole("switch", { name }));
-    await waitFor(() =>
-      expect(screen.getByRole("switch", { name })).toHaveAttribute(
-        "aria-checked",
-        "true",
-      ),
-    );
-    expect(
-      screen
-        .getAllByRole("switch")
-        .filter((each) => each.getAttribute("aria-checked") === "true"),
-    ).toHaveLength(1);
-    // Listing a task does not open its row.
-    expect(
-      screen.getByRole("button", { name: /cursor desync/, expanded: false }),
-    ).toBeInTheDocument();
-    const saved = Object.values<{
-      tasks: Array<{ title: string; listed: boolean }>;
-    }>(
-      JSON.parse(localStorage.getItem("surrender_mock_state_v2")!).listings,
-    )[0];
-    expect(saved.tasks.filter((t) => t.listed).map((t) => t.title)).toEqual([
-      expect.stringMatching(/cursor desync/),
-    ]);
-    expect(screen.queryByText(/buyer link/i)).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("tab", { name: /Requests/ }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("navigation", { name: "Listing types" }).textContent,
-    ).toBe("Tasks5Projects5Bounties");
-
-    const state = JSON.parse(localStorage.getItem("surrender_mock_state_v2")!);
-    const { projects } = Object.values<Listing>(state.listings)[0];
-    expect(projects.filter((r) => r.connected).map((r) => r.name)).toEqual([
-      "personal-dev/raft-kv-engine",
-      "personal-dev/stream-eval-harness",
-    ]);
-  });
-
-  it("shows a pending org approval instead of connecting anything", async () => {
-    await walkToRepos("clm_org_request");
-    const listingId = Object.keys(
-      JSON.parse(localStorage.getItem("surrender_mock_state_v2")!).listings,
-    )[0];
-    cleanup();
-    renderAt(`/github/callback?setup_action=request&state=${listingId}`);
-    expect(
-      await screen.findByRole("heading", {
-        name: /Waiting for an owner of that GitHub organization/,
-      }),
-    ).toBeInTheDocument();
-    const state = JSON.parse(localStorage.getItem("surrender_mock_state_v2")!);
-    expect(state.listings[listingId].github).toEqual([]);
-  });
-
-  it("connects repos one GitHub account at a time, and keeps the ones before", async () => {
-    const backend = new MockBackend();
-    const listing = await claimedListing(
-      backend,
-      "clm_two",
-      undefined,
-      TWO_ACCOUNTS,
-    );
-    await backend.completeTutorial();
-    await backend.acceptPolicies(POLICIES);
-    renderAt(`/onboarding/${listing.id}/repos`);
-
-    const button = (name: string) => screen.findByRole("button", { name });
-    await button("Choose repos on GitHub");
-    expect(
-      screen.queryByRole("button", { name: "Continue" }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(await button("Choose repos on GitHub"));
-    expect(await screen.findByLabelText("Account")).toHaveValue("example-org");
-    fireEvent.click(screen.getByRole("checkbox", { name: "example-org/web" }));
-    fireEvent.click(await button("Install"));
-    expect(await screen.findAllByLabelText("Connected")).toHaveLength(1);
-
-    // The other account, picked from GitHub's list
-    fireEvent.click(await button("Add more repos on GitHub"));
-    fireEvent.change(await screen.findByLabelText("Account"), {
-      target: { value: "sam" },
-    });
-    fireEvent.click(await button("Install"));
-    expect(await screen.findAllByLabelText("Connected")).toHaveLength(2);
-
-    // The first account again, for the repo left out
-    fireEvent.click(await button("Add more repos on GitHub"));
-    fireEvent.click(
-      await screen.findByRole("checkbox", { name: "example-org/web" }),
-    );
-    fireEvent.click(await button("Save"));
-    expect(await screen.findAllByLabelText("Connected")).toHaveLength(3);
-
-    // Nothing left to connect, and nothing to warn about
-    expect(
-      screen.queryByRole("button", { name: "Choose repos on GitHub" }),
-    ).not.toBeInTheDocument();
-    fireEvent.click(await button("Continue"));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    await waitFor(async () =>
-      expect((await backend.getListing(listing.id)).status).toBe("processing"),
-    );
-  });
-
-  it("goes on to GitHub's install page when no other account has the app yet", async () => {
-    const backend = new MockBackend();
-    const listing = await claimedListing(
-      backend,
-      "clm_two",
-      undefined,
-      TWO_ACCOUNTS,
-    );
-    await backend.completeTutorial();
-    await backend.acceptPolicies(POLICIES);
-    await backend.completeGitHubInstall(
-      install(listing.id, ["example-org/api"]),
-    );
-    const links = vi.spyOn(api, "getGitHubInstallUrl");
-    // GitHub confirms who they are, and there is nothing to add
-    vi.spyOn(api, "completeGitHubInstall").mockImplementation(() =>
-      api.getListing(listing.id),
-    );
-    links.mockResolvedValueOnce({
-      url: "/github/callback?code=demo&state=signed",
-    });
-
-    renderAt(`/onboarding/${listing.id}/repos`);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Add more repos on GitHub" }),
-    );
-    expect(await screen.findByLabelText("Account")).toBeInTheDocument();
-    expect(links).toHaveBeenCalledTimes(2);
-    vi.restoreAllMocks();
-  });
-
-  it("opens GitHub in a tab of its own, closes it, and updates the page left behind", async () => {
-    const backend = new MockBackend();
-    const listing = await claimedListing(
-      backend,
-      "clm_two",
-      undefined,
-      TWO_ACCOUNTS,
-    );
-    await backend.completeTutorial();
-    await backend.acceptPolicies(POLICIES);
-    const open = vi.spyOn(window, "open").mockReturnValue(window);
-    const close = vi.spyOn(window, "close").mockImplementation(() => {});
-
-    const page = renderAt(`/onboarding/${listing.id}/repos`);
-    const choose = await within(page.container).findByRole("button", {
-      name: "Choose repos on GitHub",
-    });
-    fireEvent.click(choose);
-    // This page stays where it is, with its button ready for another go
-    const path = `/github/start/${listing.id}?tab=new`;
-    expect(open).toHaveBeenCalledWith(path, "_blank");
-    expect(choose).toBeEnabled();
-
-    // The new tab goes to GitHub, and closes once the repos are in
-    const tab = renderAt(path);
-    fireEvent.click(
-      await within(tab.container).findByRole("button", { name: "Install" }),
-    );
-    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
-    tab.unmount();
-
-    expect(screen.queryAllByLabelText("Connected")).toHaveLength(0);
-    fireEvent.focus(window);
-    expect(await screen.findAllByLabelText("Connected")).toHaveLength(2);
-    vi.restoreAllMocks();
-  });
-
-  it("never closes the seller's own tab when the new one was blocked", async () => {
-    const backend = new MockBackend();
-    const { listing } = await readyListing(backend, "clm_blocked");
-    const close = vi.spyOn(window, "close").mockImplementation(() => {});
-    renderAt(`/github/start/${listing.id}`);
-    fireEvent.click(await screen.findByRole("button", { name: "Save" }));
-    expect(
-      await screen.findByRole("heading", { name: "Your listings" }),
-    ).toBeInTheDocument();
-    expect(close).not.toHaveBeenCalled();
-    vi.restoreAllMocks();
-  });
-
-  it("reloads the Projects tab once on opening and once on each return", async () => {
-    await readyListing(new MockBackend(), "clm_return");
-    const loads = vi.spyOn(api, "getListing");
-    renderAt("/projects");
-    await waitFor(() => expect(loads).toHaveBeenCalledTimes(1));
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(loads).toHaveBeenCalledTimes(1);
-    fireEvent.focus(window);
-    expect(loads).toHaveBeenCalledTimes(2);
-    vi.restoreAllMocks();
   });
 });

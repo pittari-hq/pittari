@@ -5,30 +5,66 @@ import {
   type ButtonHTMLAttributes,
   type InputHTMLAttributes,
   type ReactNode,
+  type TextareaHTMLAttributes,
 } from "react";
-import { Check, Copy, Loader2, X } from "lucide-react";
+import { Check, Copy, X } from "lucide-react";
 
 export function cx(...parts: Array<string | false | null | undefined>): string {
   return parts.filter(Boolean).join(" ");
 }
 
-/** The characters \o/ in Geist Mono Black. `size` is the height in pixels. */
+/** A P on a grid of squares: four in paper, and the one that completes the bowl. `size` is the height in pixels. */
 export function Logo({ size = 20 }: { size?: number }) {
   return (
     <svg
-      width={size * 1.693}
+      width={(size * 20) / 31}
       height={size}
-      viewBox="0 0 33.86 20"
+      viewBox="0 0 20 31"
       role="img"
-      aria-label="surrender.AI"
+      aria-label="Pittari"
     >
-      <path
-        d="M10.6 20H6.88L0 0H3.72ZM23.26 20 30.14 0H33.86L26.98 20Z"
-        className="fill-paper"
+      <rect width="9" height="9" rx="2.4" className="fill-paper" />
+      <rect x="11" width="9" height="9" rx="2.4" className="fill-paper" />
+      <rect y="11" width="9" height="9" rx="2.4" className="fill-paper" />
+      <rect y="22" width="9" height="9" rx="2.4" className="fill-paper" />
+      <rect x="11" y="11" width="9" height="9" rx="2.4" className="fill-fit" />
+    </svg>
+  );
+}
+
+/**
+ * The logo as loading dots: three squares run around the grid, stretch into the P, hold there, and run on.
+ * `mono` draws every square in the text color, for use on a button. `size` is the height in pixels.
+ */
+export function Loader({ size = 28, mono }: { size?: number; mono?: boolean }) {
+  const square = mono ? "fill-current" : "fill-paper";
+  return (
+    <svg
+      className="fit-loader shrink-0"
+      width={(size * 20) / 31}
+      height={size}
+      viewBox="0 0 20 31"
+      aria-hidden
+    >
+      <rect y="22" width="9" height="9" rx="2.4" className={square} />
+      <rect y="11" width="9" height="9" rx="2.4" className={square} />
+      <rect width="9" height="9" rx="2.4" className={square} />
+      <rect x="11" width="9" height="9" rx="2.4" className={square} />
+      <rect
+        x="11"
+        y="11"
+        width="9"
+        height="9"
+        rx="2.4"
+        className={cx("fit-loader-piece", mono ? "fill-current" : "fill-fit")}
       />
-      <path
-        d="M16.93 17.72Q15.12 17.72 13.74 16.92Q12.37 16.12 11.6 14.64Q10.84 13.16 10.84 11.17Q10.84 9.16 11.6 7.69Q12.37 6.21 13.74 5.41Q15.12 4.6 16.93 4.6Q18.74 4.6 20.12 5.41Q21.49 6.21 22.26 7.68Q23.02 9.15 23.02 11.17Q23.02 13.16 22.26 14.64Q21.49 16.12 20.12 16.92Q18.74 17.72 16.93 17.72ZM16.93 14.33Q17.91 14.33 18.42 13.52Q18.93 12.72 18.93 11.15Q18.93 9.58 18.42 8.79Q17.91 8 16.93 8Q15.95 8 15.44 8.79Q14.93 9.58 14.93 11.15Q14.93 12.72 15.44 13.52Q15.95 14.33 16.93 14.33Z"
-        className="fill-fit"
+      <rect
+        x="11"
+        y="22"
+        width="9"
+        height="9"
+        rx="2.4"
+        className={cx("fit-loader-extra", square)}
       />
     </svg>
   );
@@ -67,7 +103,7 @@ export function Button({
       )}
       {...rest}
     >
-      {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}
+      {busy && <Loader size={16} mono />}
       {children}
     </button>
   );
@@ -98,7 +134,10 @@ export function TextField({
   hint,
   className,
   ...rest
-}: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
+}: InputHTMLAttributes<HTMLInputElement> & {
+  label: string;
+  hint?: ReactNode;
+}) {
   const id = useId();
   return (
     <div className={className}>
@@ -111,6 +150,27 @@ export function TextField({
       <input
         id={id}
         className="h-11 w-full rounded-lg border border-line bg-panel px-3.5 text-sm text-paper placeholder:text-dim focus:border-fit focus:outline-none"
+        {...rest}
+      />
+    </div>
+  );
+}
+
+export function TextArea({
+  label,
+  className,
+  ...rest
+}: TextareaHTMLAttributes<HTMLTextAreaElement> & { label: string }) {
+  const id = useId();
+  return (
+    <div className={className}>
+      <label htmlFor={id} className="mb-1.5 block text-[13px] text-mute">
+        {label}
+      </label>
+      <textarea
+        id={id}
+        rows={4}
+        className="block w-full resize-y rounded-lg border border-line bg-panel px-3.5 py-2.5 text-sm text-paper placeholder:text-dim focus:border-fit focus:outline-none"
         {...rest}
       />
     </div>
@@ -146,40 +206,6 @@ export function Checkbox({
       </span>
       <span className="text-paper">{children}</span>
     </label>
-  );
-}
-
-export function Switch({
-  checked,
-  onChange,
-  label,
-  disabled,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={cx(
-        "relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-40",
-        checked ? "bg-fit" : "bg-line",
-      )}
-    >
-      <span
-        className={cx(
-          "absolute left-0.5 top-0.5 size-5 rounded-full transition-transform",
-          checked ? "translate-x-5 bg-ink" : "bg-mute",
-        )}
-      />
-    </button>
   );
 }
 
@@ -222,31 +248,12 @@ export function CopyButton({
 }
 
 /** A terminal command the person copies and runs. */
-export function Command({ text, wrap }: { text: string; wrap?: boolean }) {
+export function Command({ text }: { text: string }) {
   return (
-    <div
-      className={cx(
-        "flex gap-3 rounded-lg border border-line bg-panel py-1.5 pl-3.5 pr-1.5",
-        wrap ? "items-start" : "items-center",
-      )}
-    >
-      <code
-        className={cx(
-          "min-w-0 flex-1 font-mono text-[13px] text-paper",
-          wrap
-            ? "flex flex-wrap gap-x-[1ch] py-1.5 leading-relaxed"
-            : "overflow-x-auto whitespace-nowrap [scrollbar-width:none]",
-        )}
-      >
-        <span className="select-none text-dim">{wrap ? "$" : "$ "}</span>
-        {wrap
-          ? // Break only between flags, so a flag never splits from its value.
-            text.split(/ (?=--)/).map((part, i) => (
-              <span key={i} className="whitespace-nowrap">
-                {part}
-              </span>
-            ))
-          : text}
+    <div className="flex items-center gap-3 rounded-lg border border-line bg-panel py-1.5 pl-3.5 pr-1.5">
+      <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[13px] text-paper [scrollbar-width:none]">
+        <span className="select-none text-dim">$ </span>
+        {text}
       </code>
       <CopyButton text={text} iconOnly />
     </div>
@@ -283,12 +290,10 @@ export function Title({
 export function Dialog({
   title,
   onClose,
-  wide,
   children,
 }: {
   title: string;
   onClose: () => void;
-  wide?: boolean;
   children: ReactNode;
 }) {
   useEffect(() => {
@@ -306,10 +311,7 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={cx(
-          "max-h-full w-full overflow-y-auto rounded-2xl border border-line bg-ink p-5",
-          wide ? "max-w-2xl" : "max-w-md",
-        )}
+        className="max-h-full w-full max-w-md overflow-y-auto rounded-2xl border border-line bg-ink p-5"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between gap-4">
@@ -332,6 +334,61 @@ export function Dialog({
   );
 }
 
+/** Asks before deleting something for good. `disabled` holds the button back until it's confirmed. */
+export function ConfirmDelete({
+  title,
+  confirm,
+  disabled,
+  onDelete,
+  onClose,
+  children,
+}: {
+  title: string;
+  confirm: string;
+  disabled?: boolean;
+  onDelete: () => Promise<void>;
+  onClose: () => void;
+  children?: ReactNode;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  return (
+    <Dialog title={title} onClose={onClose}>
+      <form
+        className="space-y-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (disabled || busy) return;
+          setBusy(true);
+          setError(null);
+          onDelete().catch((err) => {
+            setError(errorMessage(err));
+            setBusy(false);
+          });
+        }}
+      >
+        {children}
+        <ErrorText>{error}</ErrorText>
+        <div className="flex gap-2">
+          <Button variant="quiet" full onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            variant="danger"
+            full
+            busy={busy}
+            disabled={disabled}
+          >
+            {confirm}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 export function Loading() {
   return (
     <div
@@ -339,7 +396,7 @@ export function Loading() {
       role="status"
       aria-label="Loading"
     >
-      <Loader2 className="size-5 animate-spin text-dim" aria-hidden />
+      <Loader />
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import { createHandler } from "../src/server.ts";
+import { CARD } from "./a-card.ts";
 import { FakeGitHub, STATE_SECRET, WEBHOOK_SECRET } from "./fake-github.ts";
 
 const WEB = "http://localhost:5173";
@@ -36,7 +37,7 @@ async function installState(listingId = "lst_abc"): Promise<string> {
   const res = await post(`/v1/listings/${listingId}/github/install-url`, {});
   assert.equal(res.status, 200);
   const { url } = (await res.json()) as { url: string };
-  assert.ok(url.startsWith("https://github.com/apps/surrender-test/installations/new?state="));
+  assert.ok(url.startsWith("https://github.com/apps/pittari-test/installations/new?state="));
   return new URL(url).searchParams.get("state")!;
 }
 
@@ -129,7 +130,7 @@ test("says so when the app was uninstalled", async () => {
   assert.equal(res.status, 404);
 });
 
-test("answers only the surrender.AI web app, and only JSON", async () => {
+test("answers only the Pittari web app, and only JSON", async () => {
   const elsewhere = await post("/v1/listings/lst_abc/github/install-url", {}, { Origin: "https://evil.example" });
   assert.equal(elsewhere.status, 403);
   assert.equal(elsewhere.headers.get("access-control-allow-origin"), null);
@@ -178,4 +179,52 @@ test("writes no repo name, token or code to its log", async () => {
   const written = log.join("\n");
   assert.match(written, /connected installation 101: \d+ repos/);
   assert.doesNotMatch(written, /widget|code-5|token/i);
+});
+
+test("task definitions sent here go to the web app on this machine and nowhere else", async () => {
+  const handed: { token: string; body: string }[] = [];
+  let webAppRunning = true;
+  const local = createServer(
+    createHandler({
+      app: github.app(),
+      webOrigin: WEB,
+      secret: STATE_SECRET,
+      handOver: async (token, body) => {
+        handed.push({ token, body });
+        return webAppRunning;
+      },
+    }),
+  );
+  await new Promise<void>((resolve) => local.listen(0, "127.0.0.1", resolve));
+  const send = (body: unknown) =>
+    fetch(`http://127.0.0.1:${(local.address() as AddressInfo).port}/v1/cards`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  try {
+    // The CLI gets back what the hosted API gives: a link that opens the claim page.
+    const res = await send({ cards: [CARD] });
+    assert.equal(res.status, 201);
+    const made = (await res.json()) as { claimToken: string; claimUrl: string; cardIds: string[] };
+    assert.match(made.claimToken, /^ccl_[A-Za-z0-9_-]{12}$/);
+    assert.equal(made.claimUrl, `${WEB}/claim/${made.claimToken}`);
+    assert.deepEqual(made.cardIds, [CARD.id]);
+    assert.deepEqual(handed, [{ token: made.claimToken, body: JSON.stringify({ cards: [CARD] }) }]);
+
+    // With no web app to take them, the link carries them itself.
+    webAppRunning = false;
+    const carried = (await (await send({ cards: [CARD] })).json()) as { claimUrl: string };
+    const fragment = carried.claimUrl.split("#cards=")[1];
+    assert.deepEqual(JSON.parse(Buffer.from(fragment, "base64url").toString("utf8")), { cards: [CARD] });
+
+    // The same checks as the hosted API, so a quote that passes here passes there.
+    handed.length = 0;
+    assert.equal((await send({ cards: [] })).status, 400);
+    assert.equal((await send({ cards: [{ ...CARD, id: "not-an-id" }] })).status, 400);
+    assert.equal((await send({ cards: [CARD, CARD] })).status, 400);
+    assert.deepEqual(handed, []);
+  } finally {
+    await new Promise<void>((resolve) => void local.close(() => resolve()));
+  }
 });

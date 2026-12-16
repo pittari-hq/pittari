@@ -1,0 +1,51 @@
+/** The card in docs/TASK_DEFINITION.md. */
+export const CARD = {
+  schema: "pittari.task-definition/2",
+  id: "tc_9f2c41d07ab35e18c6d2f0a4",
+  createdAt: "2026-12-14T19:02:11Z",
+  task: {
+    title: "Add offline sync to a mobile notes app",
+    summary: "Let notes be edited with no connection and merge cleanly when the device is back online.",
+    category: "feature",
+    languages: ["TypeScript", "Swift"],
+    completed: true,
+    acceptanceCriteria: [
+      "Notes can be edited with no connection",
+      "Edits made offline sync when the device reconnects",
+    ],
+  },
+  agent: {
+    harness: "claude-code",
+    harnessName: "Claude Code",
+    model: "claude-opus-5-5",
+    modelName: "Opus 5.5",
+  },
+  work: {
+    linesAdded: 1840,
+    linesRemoved: 312,
+    filesTouched: 27,
+    commits: 6,
+    prompts: 14,
+    minutes: 212,
+    month: "2026-11",
+  },
+  scores: {
+    frontierScore: 82,
+    difficulty: 78,
+    specClarity: 71,
+    verifiability: 88,
+    completeness: 75,
+    hours: 25.3,
+  },
+  rubric: {
+    version: "2026-12-15",
+    answers: { missed_criterion: true, setup_struggle: false, solved: null },
+  },
+  counts: { corrections: 9, interruptions: 2, missedBugs: 4 },
+  estimate: { lowUsd: 75, highUsd: 270 },
+  fingerprint: "6b1f0c9d2e4a7b8c5d3e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f2a1b0c",
+  verified: false,
+  reviewedBy: "claude-code",
+  cliVersion: "0.2.0",
+  url: "https://pittari.com",
+};

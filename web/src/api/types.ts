@@ -6,35 +6,34 @@ import type {
 } from "../data/quoteRequest";
 
 /**
- * The seller-side API contract. MockBackend (dev and tests) and AwsHttpBackend
- * (production) both implement SurrenderApi.
- *
- * There is no buyer-facing API here. Buyers never reach a seller through
- * surrender.AI's API: surrender.AI shows samples and sells tasks itself.
+ * The API contract. MockBackend (dev and tests) and AwsHttpBackend (production) both
+ * implement PittariApi. A task definition and the calls that carry it follow
+ * docs/TASK_DEFINITION.md. In code a task definition is still called a card.
  */
 
-export type ListingStatus =
-  "unclaimed" | "pending_repos" | "processing" | "ready" | "deleted";
-
-export type TaskDifficulty = "medium" | "hard" | "frontier";
+/** 3 to 20 lowercase letters, digits and hyphens, starting with a letter or digit. */
+export const USERNAME_PATTERN = /^[a-z0-9][a-z0-9-]{2,19}$/;
 
 export interface User {
   id: string;
+  /** Names the public profile at /u/<profileId>. Never made from the name or email. */
+  profileId: string;
   email: string;
-  name: string;
-  createdAt: string;
   /**
-   * Agreed once per account, before anything is uploaded. Null until then, and
-   * again when a document's version changes.
+   * Shown on the profile and on every task definition. No two accounts share one. Null
+   * until chosen: an account made with Google, or from before usernames, picks one next.
    */
+  username: string | null;
+  createdAt: string;
+  /** Agreed once per account. Null until then, and again when a document's version changes. */
   policiesAccepted: PolicyAcceptance | null;
-  /** When the seller finished or skipped "how it works". Shown before the agreements. */
+  /** When they finished "how it works". Shown before the agreements. */
   tutorialCompletedAt: string | null;
   /** When they asked for a custom quote for data that isn't code. */
   quoteRequestedAt: string | null;
 }
 
-/** What someone with data that isn't code tells surrender.AI. The reply goes to their account email. */
+/** What someone with data that isn't code tells Pittari. The reply goes to their account email. */
 export interface QuoteRequest {
   fullName: string;
   datasetSize: (typeof DATASET_SIZES)[number];
@@ -47,144 +46,144 @@ export interface QuoteRequest {
   canLicense: boolean;
 }
 
-/** One repo or folder the uploaded sessions ran in. A folder may have no repo attached. */
-export interface Project {
-  /** The same in every upload that holds this project. */
-  id: string;
-  name: string;
-  /** The attached repo, e.g. "github.com/owner/name". Null when there is none. */
-  remote: string | null;
-  /** False with no repo, or a repo on another host: those cannot be connected. */
-  onGitHub: boolean;
-  sessionCount: number;
-  tokenCount: number;
-  /** True once the seller has selected its repo in the surrender.AI GitHub App. */
-  connected: boolean;
-}
-
-/**
- * What something may earn, always as a range. The low end is deliberately conservative,
- * and nothing that went into either end is sent to the browser.
- */
+/** A value estimate, always shown as a range and never a promise. Whole dollars. */
 export interface EstimateRange {
   lowUsd: number;
   highUsd: number;
 }
 
-/** One GitHub account with the surrender.AI GitHub App installed. */
-export interface GitHubConnection {
-  installationId: string;
-  accountLogin: string;
-}
+export const TASK_CATEGORIES = [
+  "feature",
+  "bug fix",
+  "refactor",
+  "infrastructure",
+  "data",
+  "research",
+  "other",
+] as const;
 
-/** One file a task's solution changed. */
-export interface FileChange {
-  path: string;
-  linesAdded: number;
-  linesRemoved: number;
-}
-
-export interface ExtractedTask {
+/**
+ * A short public summary of one piece of work done with an AI coding agent, made by the
+ * CLI on the person's computer. It holds no code and no session text.
+ */
+export interface TaskCard {
+  schema: "pittari.task-definition/2";
+  /** `tc_` plus 24 hex characters. */
   id: string;
-  repoAlias: string;
-  /** The project it was built from. Deleting the project deletes the task. */
-  projectId: string;
-  title: string;
-  difficulty: TaskDifficulty;
-  /** Every language the solution touched, most lines first. */
-  languages: string[];
-  sourceAgent: string;
-  humanGuidanceTurns: number;
-  problemStatement: string;
-  /** What the seller's steering added: shown as "Your contributions". */
-  humanGuidanceRubric: string[];
-  /** Every file changed to complete the task. */
-  filesChanged: FileChange[];
-  tokenCount: number;
-  /** What this task may sell for. */
-  estimate: EstimateRange;
+  createdAt: string;
+  task: {
+    title: string;
+    summary: string;
+    category: (typeof TASK_CATEGORIES)[number];
+    /** Up to 3, most lines first. */
+    languages: string[];
+    /** Null when it can't be told. */
+    completed: boolean | null;
+    /** What the finished work has to do. Up to 12, each 1 to 160 characters. May be empty. */
+    acceptanceCriteria: string[];
+  };
+  agent: {
+    harness: string;
+    harnessName: string;
+    model: string;
+    modelName: string;
+  };
+  work: {
+    linesAdded: number;
+    linesRemoved: number;
+    filesTouched: number;
+    commits: number;
+    prompts: number;
+    minutes: number;
+    /** YYYY-MM */
+    month: string;
+  };
   /**
-   * Off until the seller turns it on, task by task. While on, surrender.AI can show buyers
-   * this task's redacted sample and license the redacted task.
+   * Each 0 to 100, except `hours`: how long the work would take a person. `frontierScore` is the
+   * headline. Their labels are in lib/scores.ts.
    */
-  listed: boolean;
+  scores: {
+    frontierScore: number;
+    difficulty: number;
+    specClarity: number;
+    verifiability: number;
+    completeness: number;
+    hours: number;
+  };
+  /** The rubric the scores came from, and its yes/no answers by question. Never shown. */
+  rubric: { version: string; answers: Record<string, boolean | null> };
+  counts: { corrections: number; interruptions: number; missedBugs: number };
+  estimate: EstimateRange;
+  /** The kind of work buyers were looking for that this task matched, if any. It raised the estimate. */
+  bounty?: { id: string; title: string };
+  /** 64 hex characters: a SHA-256 of the session the card came from. Never shown. */
+  fingerprint: string;
+  /** False until a check on Pittari's side confirms the card. Shown as "Self-reported" or "Verified". */
+  verified: boolean;
+  reviewedBy: string;
+  cliVersion: string;
+  url: string;
 }
 
-export interface RedactionDiffItem {
-  category: "secret" | "email" | "identifier" | "path" | "repo_name";
-  beforePreview: string;
-  afterPreview: string;
+/** A card on the signed-in person's own profile. */
+export interface MyCard extends TaskCard {
+  uploadedAt: string;
+  requestCount: number;
 }
 
-/** A redacted excerpt of one task, as surrender.AI would show it to a buyer. */
-export interface BuyerSample {
+/** What a buyer sends to a card's owner. */
+export interface CardRequestInput {
+  name: string;
+  email: string;
+  message: string;
+}
+
+export interface CardRequest extends CardRequestInput {
   id: string;
-  taskId: string;
-  title: string;
-  difficulty: TaskDifficulty;
-  language: string;
-  anonymizedRepoAlias: string;
-  partialTrajectoryExcerpt: Array<{
-    role: "user" | "assistant" | "tool" | "human_correction";
-    excerpt: string;
-  }>;
-  redactionsApplied: RedactionDiffItem[];
+  createdAt: string;
+}
+
+/** The cards behind a link the CLI printed, while they wait for an account. */
+export interface CardClaim {
+  cards: TaskCard[];
+}
+
+export interface CardOwner {
+  profileId: string;
+  username: string;
+}
+
+/** One card as anyone with its link sees it. */
+export interface PublicCard {
+  card: TaskCard;
+  owner: CardOwner;
+}
+
+/** A person's username and cards, as anyone with the link sees them. */
+export interface PublicProfile extends CardOwner {
+  cards: TaskCard[];
 }
 
 export interface PolicyAcceptance {
   usageAgreementVersion: string;
   privacyPolicyVersion: string;
   sellerLicensingVersion: string;
-  ownershipAttestation: boolean;
   acceptedAt: string;
-}
-
-export interface ProcessingStage {
-  key: string;
-  label: string;
-  status: "completed" | "running" | "queued";
-}
-
-export interface Listing {
-  id: string;
-  claimToken: string;
-  ownerId: string | null;
-  status: ListingStatus;
-  createdAt: string;
-  sessionCount: number;
-  agents: string[];
-  projects: Project[];
-  /** One for each GitHub account connected so far. Connecting another adds to these. */
-  github: GitHubConnection[];
-  /** Tokens in the sessions of connected projects, or of every project on GitHub before one is connected. */
-  tokenCount: number;
-  /**
-   * What the seller may earn, after surrender.AI's cut: the initial quote until tasks are built, then
-   * based on the tasks. Pay follows tasks, so no tasks means 0. Projects have no price.
-   */
-  estimate: EstimateRange;
-  processingStages: ProcessingStage[];
-  processingEtaText: string;
-  tasks: ExtractedTask[];
-  buyerSamples: BuyerSample[];
 }
 
 export type BountySubmissionStatus = "in_review" | "accepted" | "rejected";
 
-/** One of the seller's own tasks, put forward as their solution to a bounty. */
+/** One of the person's own task definitions, put forward for a bounty. */
 export interface BountySubmission {
-  taskId: string;
-  listingId: string;
-  taskTitle: string;
+  cardId: string;
+  cardTitle: string;
   status: BountySubmissionStatus;
   submittedAt: string;
 }
 
 /**
- * A frontier task surrender.AI posts for anyone to solve. The work reaches surrender.AI like any
- * other task: sessions uploaded with the CLI, and repos connected. The seller then
- * submits the task that solves the bounty. It is accepted, and paid, only when it
- * meets every item in `criteria`.
+ * A frontier task Pittari posts for anyone to take on. The person submits the task
+ * definition for the work that answers it.
  */
 export interface Bounty {
   id: string;
@@ -193,22 +192,9 @@ export interface Bounty {
   title: string;
   description: string;
   criteria: string[];
-  /** Paid once the solution is verified. */
   rewardUsd: number;
-  /** The signed-in seller's submission to this bounty, if they made one. */
+  /** The signed-in person's submission to this bounty, if they made one. */
   submission: BountySubmission | null;
-}
-
-/** What GitHub sends back to /github/callback after the seller installs or changes the app. */
-export interface GitHubInstallResult {
-  /** Null when the seller went to GitHub to find accounts that already have the app. */
-  installationId: string | null;
-  /** "install", "update" or "request" (an org owner still has to approve). */
-  setupAction: string | null;
-  /** Issued by getGitHubInstallUrl. Missing when the seller changed repos from GitHub's own settings. */
-  state: string | null;
-  /** OAuth code, used by the server to check the installation belongs to this GitHub user. */
-  code: string | null;
 }
 
 export interface DeletionReceipt {
@@ -216,13 +202,17 @@ export interface DeletionReceipt {
   receiptId: string;
 }
 
-export interface SurrenderApi {
+export interface PittariApi {
   getCurrentUser(): Promise<User | null>;
   register(input: {
-    name: string;
+    username: string;
     email: string;
     password: string;
   }): Promise<User>;
+  /** Whether a new account could take this username right now. No sign-in needed. */
+  checkUsername(username: string): Promise<{ available: boolean }>;
+  /** Give the signed-in account its username. Only for an account that has none yet. */
+  setUsername(username: string): Promise<User>;
   login(input: { email: string; password: string }): Promise<User>;
   logout(): Promise<void>;
   /** Where to send someone to sign in with Google. Google sends them back to /auth/google/callback. */
@@ -233,56 +223,42 @@ export interface SurrenderApi {
     state: string | null;
   }): Promise<User>;
 
-  /** `bundleSummary` is the `#bundle=` fragment from `surrender upload --local-preview`; only the mock reads it. */
-  getClaimListing(
+  /**
+   * The cards behind a claim link (`ccl_...`). Anyone with the link can look, until an account
+   * takes them or 7 days pass. After that the link has expired, and this is null.
+   * `cardsFragment` is the `#cards=` fragment of a `pittari continue --local-preview`
+   * link; only the mock reads it.
+   */
+  getCardClaim(
     claimToken: string,
-    bundleSummary?: string | null,
-  ): Promise<Listing>;
-  attachClaimToCurrentUser(claimToken: string): Promise<Listing>;
-  getListing(listingId: string): Promise<Listing>;
-  listMyListings(): Promise<Listing[]>;
+    cardsFragment?: string | null,
+  ): Promise<CardClaim | null>;
+  /** Give the claim's cards to the signed-in account, once. A card id it already has is replaced. */
+  attachCardClaim(claimToken: string): Promise<TaskCard[]>;
+  /** The signed-in account's cards, newest first. */
+  listMyCards(): Promise<MyCard[]>;
+  /** Delete one of the account's cards and its requests for good. */
+  deleteCard(cardId: string): Promise<void>;
+  /** The purchase requests sent for one of the account's cards. */
+  listCardRequests(cardId: string): Promise<CardRequest[]>;
 
-  /** Both belong to the account and come before the first upload. */
+  /** No sign-in needed for these three. */
+  getPublicCard(cardId: string): Promise<PublicCard>;
+  getPublicProfile(profileId: string): Promise<PublicProfile>;
+  sendCardRequest(cardId: string, input: CardRequestInput): Promise<void>;
+
+  /** Both belong to the account and are done once, before the profile opens. */
   completeTutorial(): Promise<User>;
   acceptPolicies(input: Omit<PolicyAcceptance, "acceptedAt">): Promise<User>;
-  /** Ask surrender.AI for a custom quote for data that isn't code. Once per account. */
+  /** Ask Pittari for a custom quote for data that isn't code. Once per account. */
   requestQuote(input: QuoteRequest): Promise<User>;
 
-  /**
-   * Where to send the seller to choose repos: the surrender.AI GitHub App's install page,
-   * where GitHub offers "Only select repositories". The first time, GitHub only confirms who
-   * they are, which connects every account of theirs that already has the app. After that,
-   * loading a listing is enough to find them.
-   */
-  getGitHubInstallUrl(listingId: string): Promise<{ url: string }>;
-  /**
-   * Finish the round trip from GitHub and mark the selected repos as connected. Repos from
-   * other GitHub accounts stay connected.
-   */
-  completeGitHubInstall(result: GitHubInstallResult): Promise<Listing>;
-
-  startProcessing(listingId: string): Promise<Listing>;
-  /** Mock only: finish processing now. The real API ignores it. */
-  simulateProcessingComplete(listingId: string): Promise<Listing>;
-
-  /** List one task for buyers, or take it off. */
-  setTaskListed(
-    listingId: string,
-    taskId: string,
-    listed: boolean,
-  ): Promise<Listing>;
-
-  /**
-   * Delete one project for good, from every upload that holds it: its sessions, surrender.AI's
-   * copy of its repo, its tasks and their bounty submissions.
-   */
-  deleteProject(projectId: string): Promise<DeletionReceipt>;
   /** Delete the signed-in account and everything in it for good, and sign out. */
   deleteAccount(): Promise<DeletionReceipt>;
 
   listBounties(): Promise<Bounty[]>;
   getBounty(bountyId: string): Promise<Bounty>;
-  /** Put one of the caller's built tasks forward for this bounty. Replaces an earlier one still in review. */
-  submitBountyTask(bountyId: string, taskId: string): Promise<Bounty>;
+  /** Put one of the caller's task definitions forward for this bounty. Replaces an earlier one still in review. */
+  submitBountyCard(bountyId: string, cardId: string): Promise<Bounty>;
   withdrawBountySubmission(bountyId: string): Promise<Bounty>;
 }

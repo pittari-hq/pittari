@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from surrender import schema as S
-from surrender.adapters.windsurf import Windsurf
+from pittari import schema as S
+from pittari.adapters.windsurf import Windsurf
 
 FIX = Path(__file__).parent / "fixtures" / "windsurf" / "transcripts"
 TRAJECTORY = "c3f1d2e4-0000-4000-8000-00000000abcd"

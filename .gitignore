@@ -17,10 +17,10 @@ web/dist/
 web/.vite/
 *.tsbuildinfo
 
-# Local surrender.AI artifacts & bundles
-*.surrender.tar.zst
+# Local Pittari artifacts & bundles
+*.pittari.tar.zst
 *.bundle
-.surrender/
+.pittari/
 .env
 .env.local
 .DS_Store

@@ -4,6 +4,7 @@ import { S3Client } from "@aws-sdk/client-s3";
 import { awsStorage, S3_DEFAULTS } from "../src/storage.ts";
 import {
   createUploadApi,
+  MAX_UPLOAD_TASKS,
   PART_SIZE_BYTES,
   type Storage,
   type StoredPart,
@@ -39,6 +40,7 @@ function memory(limit = Infinity) {
     partUrl: async (r, n, size) => `https://s3.test/${r.id}/${n}?length=${size}`,
     listParts: async () => (state.joined || state.gone ? null : [...parts.values()]),
     joinParts: async (_r, list) => void (state.joined = list),
+    retire: async () => {},
   };
   return { storage, records, parts, state };
 }
@@ -82,7 +84,12 @@ function setup(options: { limit?: number; maxUploadBytes?: number } = {}) {
       call(
         "POST",
         `${path}/complete`,
-        { bundleSha256: SHA, sizeBytes: SIZE, parts: [1, 2, 3].map((n) => ({ partNumber: n, etag: `"e${n}"` })), ...over },
+        {
+          bundleSha256: SHA,
+          sizeBytes: SIZE,
+          parts: [1, 2, 3].map((n) => ({ partNumber: n, etag: `"e${n}"` })),
+          ...over,
+        },
         token,
       );
     return { path, token, finish };
@@ -176,7 +183,10 @@ test("finishes once every part is there, and can be asked twice", async () => {
   const { sent, state, records } = setup();
   const { finish } = await sent();
   assert.deepEqual(await finish(), { status: 200, body: { status: "complete" } });
-  assert.deepEqual(state.joined?.map((p) => p.partNumber), [1, 2, 3]);
+  assert.deepEqual(
+    state.joined?.map((p) => p.partNumber),
+    [1, 2, 3],
+  );
   assert.equal([...records.values()][0].status, "complete");
   assert.deepEqual(await finish(), { status: 200, body: { status: "complete" } });
 });
@@ -212,7 +222,10 @@ test("recovers when the parts were joined but the reply was lost", async () => {
   second.state.failComplete = false;
   const { body } = await second.call("GET", b.path, undefined, b.token);
   assert.equal(body.status, "complete");
-  assert.deepEqual((body.completedParts as StoredPart[]).map((p) => p.partNumber), [1, 2, 3]);
+  assert.deepEqual(
+    (body.completedParts as StoredPart[]).map((p) => p.partNumber),
+    [1, 2, 3],
+  );
 });
 
 test("an upload left for a week has expired, and a finished one never does", async () => {
@@ -289,7 +302,10 @@ test("reads every page of parts, then stops", async () => {
   } as unknown as S3Client;
   const storage = awsStorage({ bucket: "test-bucket", table: "t", dailyBytesPerNetwork: 1, dailyBytesTotal: 1, s3 });
   const parts = await storage.listParts({ id: "upl_1", s3UploadId: "x" } as UploadRecord);
-  assert.deepEqual(parts?.map((p) => p.partNumber), [1, 2]);
+  assert.deepEqual(
+    parts?.map((p) => p.partNumber),
+    [1, 2],
+  );
   assert.deepEqual(markers, [undefined, "1"]);
 });
 
@@ -301,20 +317,68 @@ test("keeps only a checked summary of the manifest for the claim page", async ()
       agents: ["codex", 7],
       secret: "not kept",
       projects: [
-        { id: "a", name: "widgets", remote: "github.com/Acme/Widgets", onGitHub: true, sessionCount: 2, tokenCount: 90, path: "/Users/x" },
-        { id: "b", name: "notes", remote: null, onGitHub: true, sessionCount: -1, tokenCount: "9" },
+        {
+          id: "a",
+          name: "widgets",
+          remote: "github.com/Acme/Widgets",
+          onGitHub: true,
+          sessionCount: 2,
+          tokenCount: 90,
+          path: "/Users/x",
+        },
+        { id: "b", name: "notes", remote: null, onGitHub: true, sessionCount: -1, tokenCount: "9", fileCount: 12 },
       ],
     },
   });
-  await start({ manifest: { projects: [{ id: "other", name: "w", remote: "github.com/acme/widgets", onGitHub: true }] } });
+  await start({
+    manifest: { projects: [{ id: "other", name: "w", remote: "github.com/acme/widgets", onGitHub: true }] },
+  });
   const [first, second] = [...records.values()].map((r) => r.summary);
   assert.deepEqual(first.agents, ["codex"]);
   assert.deepEqual(first.projects[1], {
-    id: "b", name: "notes", remote: null, onGitHub: false, sessionCount: 0, tokenCount: 0,
+    id: "b",
+    name: "notes",
+    remote: null,
+    onGitHub: false,
+    sessionCount: 0,
+    tokenCount: 0,
+    fileCount: 12,
   });
+  // Files come only with a project that has no repo.
+  assert.equal(first.projects[0].fileCount, 0);
   assert.doesNotMatch(JSON.stringify(first), /not kept|Users/);
   // The same repo is the same project, whatever id the CLI gave it.
   assert.equal(first.projects[0].id, second.projects[0].id);
+});
+
+test("keeps which task definitions an upload holds, and how much came with each", async () => {
+  const { start, records } = setup();
+  const id = (n: number) => `tc_${String(n).padStart(24, "0")}`;
+  await start({
+    manifest: {
+      tasks: [
+        { id: id(1), repoFingerprint: "r1", commitCount: 4, pullRequestCount: 2, sessionId: "kept out" },
+        { id: id(2), repoFingerprint: "r2", commitCount: -3, pullRequestCount: null },
+        { id: id(1), commitCount: 9 },
+        { id: "tc_../../etc", commitCount: 1 },
+        "not a task",
+      ],
+      code: [
+        { repoFingerprint: "r1", history: "code/r1/history.bundle" },
+        { repoFingerprint: "r2", history: null },
+      ],
+    },
+  });
+  const [summary] = [...records.values()].map((r) => r.summary);
+  assert.deepEqual(summary.tasks, [
+    { id: id(1), commitCount: 4, pullRequestCount: 2, history: true },
+    { id: id(2), commitCount: 0, pullRequestCount: null, history: false },
+  ]);
+  assert.doesNotMatch(JSON.stringify(summary), /kept out/);
+
+  const tasks = Array.from({ length: MAX_UPLOAD_TASKS + 1 }, (_, i) => ({ id: id(i) }));
+  const reply = await start({ manifest: { tasks } });
+  assert.equal(reply.status, 413);
 });
 
 test("refuses a summary too big to keep", async () => {

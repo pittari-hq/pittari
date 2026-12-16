@@ -1,14 +1,14 @@
 # API contract
 
-The hosted server in [`server/`](../server) implements [Upload (CLI)](#upload-cli) and [Accounts and claiming](#accounts-and-claiming-web), except quote requests, and the two `GET` calls in [Listing](#listing-web). The rest isn't built yet, apart from the GitHub App client. This page is the contract the CLI ([`cli/src/surrender/client.py`](../cli/src/surrender/client.py)) and the web app ([`web/src/api/awsHttpBackend.ts`](../web/src/api/awsHttpBackend.ts)) are written against. The types are in [`web/src/api/types.ts`](../web/src/api/types.ts).
+The hosted server in [`server/`](../server) implements [Task definitions](#task-definitions-cli-and-web), [Upload (CLI)](#upload-cli) and [Accounts and claiming](#accounts-and-claiming-web), except quote requests, and the two `GET` calls in [Listing](#listing-web). The rest isn't built yet, apart from the GitHub App client. This page is the contract the CLI ([`cli/src/pittari/client.py`](../cli/src/pittari/client.py)) and the web app ([`web/src/api/awsHttpBackend.ts`](../web/src/api/awsHttpBackend.ts)) are written against. The types are in [`web/src/api/types.ts`](../web/src/api/types.ts).
 
-Scope: the seller side, from upload to a ready listing. There is no buyer-facing API. Buyers never reach a seller, or a listing, through this API.
+Scope: the seller side, from upload to a ready listing. There is no buyer-facing API for listings. Buyers never reach a seller, or a listing, through this API. [Task definitions](#task-definitions-cli-and-web) are the one exception: they are public, and a buyer can send a request to a card's owner.
 
 ## Rules the backend must keep
 
-1. **Redaction is server-side.** The CLI removes the secrets it recognises (API keys, tokens, private keys, passwords in known shapes) and nothing else. Treat every bundle as still containing secrets and personal data: encrypt at rest, restrict access, and redact before anything is shown to a buyer.
-2. **Code, history and feedback come from GitHub only**, through the surrender.AI GitHub App, and only for the repositories in the seller's installation. The CLI never sends repo files or git history. History holds code and secrets that were deleted since, and other people's names and emails. Pull requests, reviews, comments and issues hold their GitHub usernames and what they wrote. Rule 1 covers all of it: redact secrets, emails, names and usernames before anything is shown to a buyer.
-3. **Buyers and sellers are never connected.** No endpoint returns a seller's name, email or GitHub login to a buyer, and no endpoint lets a buyer send a message to a seller.
+1. **Redaction is server-side.** The CLI removes the secrets it recognizes (API keys, tokens, private keys, passwords in known shapes) and nothing else. Treat every bundle as still containing secrets and personal data: encrypt at rest, restrict access, and redact before anything is shown to a buyer.
+2. **A task's code comes with its upload.** `pittari upload` sends, for each task definition, the git history reachable from its `endCommit`, the commit it started from, uncommitted changes when the checkout is still on `endCommit`, and up to 20 pull requests found for its 30 newest commits, read with the seller's own `gh` sign-in (see [BUNDLE_SPEC.md](BUNDLE_SPEC.md)). The history goes as it is: the CLI names the files with a secret in some version, but can't remove them without rewriting commits. History holds code and secrets that were deleted since, and other people's names and emails. Pull requests, reviews and comments hold GitHub usernames and what people wrote. Rule 1 covers all of it: redact secrets, emails, names and usernames before anything is shown to a buyer. The GitHub App below is for whole repos and isn't used by the upload.
+3. **Buyers and sellers are never connected.** No endpoint returns a seller's name, email or GitHub login to a buyer, and no endpoint lets a buyer send a message to a seller. Task definitions are the exception: a card's public page shows its owner's name and profile ID, and takes a request for the owner. It never shows the owner's account ID or full email address. If the owner signed up without a name, the name is the part of their email address before the @.
 4. **A listing belongs to one account.** Every `/v1/listings/*` call must check the caller owns the listing. A claim token can be attached once.
 5. **Nothing of a task is offered to buyers until its `listed` is true.** It is false on every new task, and the seller sets it task by task.
 6. **Agreements come before uploads.** The web app shows how it works, then the agreements, and only then the CLI command. Both are kept on the account. Someone who runs the CLI first goes through the same two steps when they open its link, before any repo can be connected.
@@ -18,13 +18,39 @@ Scope: the seller side, from upload to a ready listing. There is no buyer-facing
 ```bash
 # web/.env.production
 VITE_API_MODE=aws
-VITE_API_BASE_URL=https://api.surrender.ai
+VITE_API_BASE_URL=https://api.pittari.com
 
 # CLI
-export SURRENDER_API_URL=https://api.surrender.ai
+export PITTARI_API_URL=https://api.pittari.com
 ```
 
 The CLI refuses any API URL or upload URL that is not `https`, except `localhost` for development.
+
+## Task definitions (CLI and web)
+
+A task definition is a short summary of one piece of work. It becomes public when an account claims it. It holds no code and no session text. Its fields, their rules and every call are in [TASK_DEFINITION.md](TASK_DEFINITION.md). The code and the API paths still call one a card. This section says how the server applies them.
+
+| Endpoint | Method | Who | Notes |
+| :--- | :--- | :--- | :--- |
+| `/v1/cards` | `POST` | Anyone | `{ cards }`, 1 to 20 cards, at most 100 KB. → 201 `{ claimToken, claimUrl, cardIds }`. A card that breaks a rule gets 400, and the error names the field. Too many calls get 429. |
+| `/v1/card-claims/{token}` | `GET` | Anyone with the link | `{ cards }` until an account claims the link. 410 "This link has expired." once it is claimed or 7 days old. 404 with the same words for a link the server doesn't know, which includes one DynamoDB has already deleted. |
+| `/v1/card-claims/{token}/attach` | `POST` | Signed in | `{ cards }`. 410 if another account has claimed the link or it is 7 days old. 409 if another account holds any card id in it, or if claiming would put the caller over 100 cards. |
+| `/v1/cards` | `GET` | Signed in | The caller's cards, newest first, each with `uploadedAt` and `requestCount`. |
+| `/v1/cards/{id}` | `DELETE` | Owner | Deletes the card and its requests. → `{}` |
+| `/v1/cards/{id}/requests` | `GET` | Owner | `[{ id, name, email, message, createdAt }]` |
+| `/v1/public/cards/{id}` | `GET` | Anyone | `{ card, owner: { profileId, username } }` |
+| `/v1/public/profiles/{profileId}` | `GET` | Anyone | `{ profileId, username, cards }`, newest first. |
+| `/v1/public/cards/{id}/requests` | `POST` | Anyone | `{ name, email, message }` → 201 `{}`. 429 if the network already sent 10 requests that hour, or the card already has 50 requests. |
+
+- **Checks.** The server builds each card again from the checked fields, so a field that isn't in the contract is never kept. Text is trimmed and can't hold line breaks or control characters.
+- **`verified` and `url`.** The server sets `verified` to `false` and `url` to `https://pittari.com` on every card, whatever was sent.
+- **Claim link.** Only the hash of `claimToken` is stored. A link works once, and for 7 days at most. The first account to attach owns the cards, and from then on the link has expired for everyone who opens it. The same account can send the attach call again (a retry) and nothing changes.
+- **Same id.** A card with an id the account already holds replaces that card and keeps its requests. A card with an id another account holds is refused with 409, along with the rest of its link.
+- **Public.** Only a card an account holds is public. The public calls return 404 for an unclaimed or deleted card.
+- **Owner only.** Deleting a card or reading its requests returns the same 404 whether the card is missing or belongs to another account.
+- **Requests.** `name` is 1 to 100 characters, `email` must be a valid address, and `message` is 1 to 1,000 characters and can have line breaks.
+- **Profile.** Every account has a `profileId`, made with the account. An account from before profiles gets one the next time it signs in or is seen signed in.
+- **Logs.** Card ids and counts only. Never a card's text, a request's message or an email address.
 
 ## Upload (CLI)
 
@@ -50,11 +76,15 @@ Starts an upload and creates an unclaimed listing. No account is needed.
   "partSizeBytes": 8388608,
   "listingId": "lst_01J…",
   "claimToken": "clm_9xK2…",
-  "claimUrl": "https://app.surrender.ai/claim/clm_9xK2…"
+  "claimUrl": "https://app.pittari.com/claim/clm_9xK2…"
 }
 ```
 
-`uploadToken` authorizes only this upload. `claimUrl` is the link the CLI prints when the upload finishes, so it must open the web app (`app.surrender.ai`). `claimToken` must be unguessable: the first account to continue from `claimUrl` owns the listing. An upload over the size limit gets HTTP 413, and one over the daily limit gets 429.
+The server keeps a checked summary of the manifest: counts, projects, and for each task definition its id, `commitCount`, `pullRequestCount` (null when the CLI couldn't look them up) and whether its history came. One upload holds at most 100 task definitions; more gets HTTP 413.
+
+A task definition counts only in the newest upload that holds it, by when the upload was made. Listings leave a replaced task out of older uploads. Once an account claims an upload that leaves an older one holding nothing, the server tags the older upload's bundle and manifest `state=replaced`, and a bucket rule deletes them a day later. The record goes 2 days later.
+
+`uploadToken` authorizes only this upload. `claimUrl` is the link the CLI prints when the upload finishes, so it must open the web app (`app.pittari.com`). `claimToken` must be unguessable: the first account to continue from `claimUrl` owns the listing. An upload over the size limit gets HTTP 413, and one over the daily limit gets 429.
 
 ### `POST /v1/uploads/{uploadId}/parts`
 
@@ -95,7 +125,7 @@ Completes the multipart upload once every part is there with the right length an
 ### What the CLI does on failure
 
 - Retries network errors and HTTP 408, 425, 429, 500, 502, 503, 504 up to 6 times with exponential backoff and jitter.
-- Saves each finished part's ETag to `~/.local/state/surrender/uploads/<sha>.json` (mode `0600`). Running `surrender upload` again continues that upload instead of scanning again. `--fresh` starts over.
+- Saves each finished part's ETag to `~/.local/state/pittari/uploads/<sha>.json` (mode `0600`). Running `pittari upload` again continues that upload instead of scanning again. `--fresh` starts over.
 - An upload that isn't finished within 7 days expires, and what arrived is deleted.
 
 ## Accounts and claiming (web)
@@ -104,15 +134,17 @@ Calls about an account carry `Authorization: Bearer <accessToken>` and get HTTP 
 
 | Endpoint | Method | Notes |
 | :--- | :--- | :--- |
-| `/v1/auth/register` | `POST` | `{ name, email, password }` → `{ user, accessToken }` |
+| `/v1/auth/register` | `POST` | `{ username, email, password }` → `{ user, accessToken }`. 409 if the username is taken. |
+| `/v1/usernames/{username}` | `GET` | `{ available }`. No account needed. 300 calls per 15 minutes per network. |
+| `/v1/account/username` | `POST` | `{ username }`, once, for an account that has none. 409 if it's taken or the account already has one. |
 | `/v1/auth/login` | `POST` | `{ email, password }` → `{ user, accessToken }` |
-| `/v1/auth/google/url` | `POST` | → `{ url }`: Google's consent screen, with a `state` that works once and lasts 10 minutes. The web app remembers it and refuses any other on the way back. Redirect URI: `https://app.surrender.ai/auth/google/callback`. Ask for the `openid` and `email` scopes only. |
+| `/v1/auth/google/url` | `POST` | → `{ url }`: Google's consent screen, with a `state` that works once and lasts 10 minutes. The web app remembers it and refuses any other on the way back. Redirect URI: `https://app.pittari.com/auth/google/callback`. Ask for the `openid` and `email` scopes only. |
 | `/v1/auth/google` | `POST` | `{ code, state }` → `{ user, accessToken }`. Sign in the account with that Google account ID, creating it the first time. If the email already has a password account, it switches to Google only when Google runs the mailbox (Gmail or Workspace): the password and old sessions stop working. Otherwise 409. |
 | `/v1/auth/logout` | `POST` | Ends this session. |
-| `/v1/auth/me` | `GET` | Current user: `{ id, email, name, createdAt, policiesAccepted, tutorialCompletedAt, quoteRequestedAt }` |
+| `/v1/auth/me` | `GET` | Current user: `{ id, profileId, email, username, name, createdAt, policiesAccepted, tutorialCompletedAt, quoteRequestedAt }`. `profileId` is the account's public id, used on task card pages. |
 | `/v1/account/tutorial/complete` | `POST` | The seller finished or skipped "how it works". → the user, with `tutorialCompletedAt` set. |
-| `/v1/account/quote-request` | `POST` | Someone whose data isn't code asks for a custom quote. `{ fullName, datasetSize, dataTypes, industries, primaryLanguage, canLicense }` → the user, with `quoteRequestedAt` set. The choices are the strings in [`web/src/data/quoteRequest.ts`](../web/src/data/quoteRequest.ts). Reject an empty name, and an empty `dataTypes` or `industries`. Store it and notify surrender.AI's team, who reply to the account's email. Once per account: a second call changes nothing. Delete it with the account. |
-| `/v1/account/policies/accept` | `POST` | `{ usageAgreementVersion, privacyPolicyVersion, sellerLicensingVersion, ownershipAttestation }` → the user, with `policiesAccepted` set. Store the versions, the time and the user. Return `policiesAccepted: null` again when a version changes. Required before GitHub can be connected. |
+| `/v1/account/quote-request` | `POST` | Someone whose data isn't code asks for a custom quote. `{ fullName, datasetSize, dataTypes, industries, primaryLanguage, canLicense }` → the user, with `quoteRequestedAt` set. The choices are the strings in [`web/src/data/quoteRequest.ts`](../web/src/data/quoteRequest.ts). Reject an empty name, and an empty `dataTypes` or `industries`. Store it and notify Pittari's team, who reply to the account's email. Once per account: a second call changes nothing. Delete it with the account. |
+| `/v1/account/policies/accept` | `POST` | `{ usageAgreementVersion, privacyPolicyVersion, sellerLicensingVersion }` → the user, with `policiesAccepted` set. Store the versions, the time and the user. Return `policiesAccepted: null` again when a version changes. Required before GitHub can be connected. |
 | `/v1/claim/{claimToken}` | `GET` | Listing summary for the claim page: counts and projects from the manifest. No session text. 404 until the upload is complete. Once claimed, project names, remotes and the owner are left out. |
 | `/v1/claim/{claimToken}/attach` | `POST` | Attach the listing to the signed-in user. Fails if another account already has. |
 
@@ -126,27 +158,27 @@ Every endpoint returns the full `Listing`.
 | `/v1/listings/{id}` | `GET` | One listing |
 | `/v1/listings/{id}/github/install-url` | `POST` | → `{ url }`. See below. |
 | `/v1/github/installations` | `POST` | Finish the round trip from GitHub. See below. |
-| `/v1/listings/{id}/start-processing` | `POST` | Needs at least one connected repo. |
+| `/v1/listings/{id}/start-processing` | `POST` | Needs at least one connected repo, or one project with files (`fileCount` > 0). |
 | `/v1/listings/{id}/tasks/{taskId}` | `PATCH` | `{ listed }`. Lists one task for buyers, or takes it off. |
 
 ## Projects and deletion (web)
 
-A project is one repo, or one folder when the sessions ran outside a repo. A listing's `projects` holds `{ id, name, remote, onGitHub, sessionCount, tokenCount, connected }` for each, and `remote` is null when no repo is attached. Every session and every task belongs to exactly one project (`task.projectId`).
+A project is one repo, one folder when the sessions ran outside a repo, one Cowork task with no folder, or one service's exported chats. A listing's `projects` holds `{ id, name, remote, onGitHub, sessionCount, tokenCount, fileCount, connected }` for each. `remote` is null when no repo is attached, and only then can `fileCount` be above 0. Every session and every task belongs to exactly one project (`task.projectId`).
 
 The same project can be in several uploads. Give it the same `id` in all of them: match by `remote` when there is one, since the CLI's ids can differ between machines.
 
 | Endpoint | Method | Notes |
 | :--- | :--- | :--- |
-| `/v1/projects/{id}` | `DELETE` | Delete one project from every upload of the caller's that holds it: its sessions, everything copied from its repo (code, history, pull requests, reviews, comments and issues), its tasks, their buyer samples and their bounty submissions. A listing left with no projects is deleted too. One left with nothing connected and no tasks goes back to `pending_repos`. → `{ deletedAt, receiptId }` |
+| `/v1/projects/{id}` | `DELETE` | Delete one project from every upload of the caller's that holds it: its sessions and files, everything copied from its repo (code, history, pull requests, reviews, comments and issues), its tasks, their buyer samples and their bounty submissions. A listing left with no projects is deleted too. One left with nothing connected, no files and no tasks goes back to `pending_repos`. → `{ deletedAt, receiptId }` |
 | `/v1/account` | `DELETE` | Delete the caller's account, every listing in it as above, and revoke its access tokens. The web app asks the seller to type "delete my account" first. → `{ deletedAt, receiptId }` |
 
 Both take tasks off sale at once. Licenses buyers already hold are not affected.
 
 ## Bounties (web)
 
-Tasks surrender.AI posts for anyone to solve. The main page lists them in its Bounties tab. The mock serves the ones in [`web/src/data/bounties.ts`](../web/src/data/bounties.ts).
+Tasks Pittari posts for anyone to solve. The main page lists them in its Bounties tab. The mock serves the ones in [`web/src/data/bounties.ts`](../web/src/data/bounties.ts).
 
-Work for a bounty reaches surrender.AI the same way as any other task: sessions uploaded with the CLI, and repos connected. Nothing is uploaded on the bounty page. There the seller picks one of the tasks already built from their uploads and submits it for review.
+Work for a bounty reaches Pittari the same way as any other task: sessions uploaded with the CLI, and repos connected. Nothing is uploaded on the bounty page. There the seller picks one of the tasks already built from their uploads and submits it for review.
 
 | Endpoint | Method | Notes |
 | :--- | :--- | :--- |
@@ -161,11 +193,11 @@ Work for a bounty reaches surrender.AI the same way as any other task: sessions 
 
 The backend sets `estimate`, always a range: `{ lowUsd, highUsd }`. Responses carry those two amounts only, and nothing that went into them. It is 0 to 0 until there is one, and the web app then shows no figure. Keep the low end conservative: a seller should be surprised by a higher sale, not a lower one.
 
-Prices belong to tasks. A task's `estimate` is what it may sell for. A listing's is what the seller may earn, after surrender.AI's 20%: the initial quote until its tasks are built, then a range based on those tasks, which is 0 to 0 when none were built. Its low end also allows for tasks that never sell, so it is lower than the sum of the tasks' low ends. Projects have no price. `listing.tokenCount` counts tokens in the listing's sessions: those of connected projects, or of every project with a GitHub remote before one is connected.
+Prices belong to tasks. A task's `estimate` is what it may sell for. A listing's is what the seller may earn, after Pittari's 20%: the initial quote until its tasks are built, then a range based on those tasks, which is 0 to 0 when none were built. Its low end also allows for tasks that never sell, so it is lower than the sum of the tasks' low ends. Projects have no price. `listing.tokenCount` counts tokens in the listing's sessions: those of connected projects, or of every project with a GitHub remote before one is connected.
 
 ## Choosing repos with the GitHub App
 
-Sellers choose repos on GitHub's own install screen, where GitHub offers **Only select repositories**. surrender.AI never asks for access to all of an account's repos, and has no repo picker of its own.
+Sellers choose repos on GitHub's own install screen, where GitHub offers **Only select repositories**. Pittari never asks for access to all of an account's repos, and has no repo picker of its own.
 
 ### In this repo
 
@@ -178,20 +210,20 @@ It reads a repo in two ways. Both refuse a repo the seller did not pick, even a 
 
 GitHub allows about 5,000 requests an hour, and reviews take one request per pull request. `feedback` waits when it reaches the limit, so run it in a background job, not inside a web request.
 
-[`server/src/server.ts`](../server/src/server.ts) serves the two endpoints below for local development only. It has no accounts, so it listens on `127.0.0.1` and allows browser requests from the local surrender.AI web app's origin only.
+[`server/src/server.ts`](../server/src/server.ts) serves the two endpoints below for local development only. It has no accounts, so it listens on `127.0.0.1` and allows browser requests from the local Pittari web app's origin only.
 
 ### App registration
 
 `make github-app` registers a GitHub App with the settings below and saves its keys to `server/.env`. With no arguments it is set up for local development. For a hosted app, pass your own organization and addresses:
 
 ```bash
-make github-app ARGS="--org your-org --public --web-url https://app.surrender.ai --webhook-url https://api.surrender.ai/v1/github/webhook"
+make github-app ARGS="--org your-org --public --web-url https://app.pittari.com --webhook-url https://api.pittari.com/v1/github/webhook"
 ```
 
 - Repository permissions: **Contents**, **Issues**, **Pull requests** and **Metadata**, all read-only. Nothing else. Contents includes commit history. If you add a permission to an app that is already installed, GitHub asks each seller to approve it first.
 - **Request user authorization (OAuth) during installation**: on. GitHub then redirects to the callback URL with a `code`. Exchange it for a user token and check that user's access to the installation.
-- Callback URL: `https://app.surrender.ai/github/callback`.
-- Webhook URL: `https://api.surrender.ai/v1/github/webhook`. GitHub sends `installation` and `installation_repositories` events for this app without a separate subscription, so a listing follows changes made in GitHub's settings. Verify `X-Hub-Signature-256` with the webhook secret and the raw request body before updating a listing.
+- Callback URL: `https://app.pittari.com/github/callback`.
+- Webhook URL: `https://api.pittari.com/v1/github/webhook`. GitHub sends `installation` and `installation_repositories` events for this app without a separate subscription, so a listing follows changes made in GitHub's settings. Verify `X-Hub-Signature-256` with the webhook secret and the raw request body before updating a listing.
 
 ### Flow
 
@@ -214,14 +246,14 @@ make github-app ARGS="--org your-org --public --web-url https://app.surrender.ai
 
 #### Finding connected accounts
 
-GitHub's install page is a dead end for an account that already has the app: it may not send the seller back. So the first trip goes to the authorize URL, where GitHub only confirms who the seller is, and returns straight away if they approved surrender.AI before. They come back to the same callback with `code` and `state` but no `installation_id`, and the web app posts `installationId: null`. Connect every installation in `GET /user/installations` that owns one of the listing's projects. If that adds nothing, the web app asks for the URL again and gets the install page.
+GitHub's install page is a dead end for an account that already has the app: it may not send the seller back. So the first trip goes to the authorize URL, where GitHub only confirms who the seller is, and returns straight away if they approved Pittari before. They come back to the same callback with `code` and `state` but no `installation_id`, and the web app posts `installationId: null`. Connect every installation in `GET /user/installations` that owns one of the listing's projects. If that adds nothing, the web app asks for the URL again and gets the install page.
 
 Keep the seller's user token and refresh token from any exchanged `code`, encrypted, on their **account** rather than the listing. Never send them to a browser. Then on each `GET /v1/listings/{id}` while the listing is `pending_repos` or `ready`, list the seller's installations again and update `connected`. That checks repos off without a click when the seller left halfway, added an account on GitHub, or uploaded again. `accounts` in [`server/src/github.ts`](../server/src/github.ts) does this and renews the token. A refresh token works once, so make one renewal at a time per seller and store the new pair. When it fails with 401, forget the tokens, and the next trip goes to the authorize URL again.
 
 A seller can use two GitHub logins. Remember every installation they connected, and don't disconnect one only because the newest login can't see it: ask about it with `refresh`, and disconnect it when that returns null.
 
-surrender.AI can't pre-select repos for the seller: GitHub's `suggested_target_id` and `repository_ids[]` parameters take numeric ids, and the ids of private repos can't be read before the app is installed.
+Pittari can't pre-select repos for the seller: GitHub's `suggested_target_id` and `repository_ids[]` parameters take numeric ids, and the ids of private repos can't be read before the app is installed.
 
-Projects whose remote is not on github.com, or that have none, have `onGitHub: false` and cannot be connected.
+Projects whose remote is not on github.com, or that have none, have `onGitHub: false` and cannot be connected. One with no remote can still become tasks from the files uploaded with it.
 
 Removing a repo from the installation, or uninstalling the app, must set `connected: false` and delete everything copied from that repo.

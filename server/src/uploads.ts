@@ -6,7 +6,18 @@
  * The requests and replies are described in docs/AWS_INTEGRATION.md.
  */
 import { timingSafeEqual } from "node:crypto";
-import { answer, ApiError, type ApiRequest, bearer, hash, type Log, networkOf, newId, parseBody, type Reply } from "./http.ts";
+import {
+  answer,
+  ApiError,
+  type ApiRequest,
+  bearer,
+  hash,
+  type Log,
+  networkOf,
+  newId,
+  parseBody,
+  type Reply,
+} from "./http.ts";
 
 const MB = 1024 * 1024;
 
@@ -38,6 +49,9 @@ export interface UploadRecord {
   summary: UploadSummary;
   /** The account that opened the claim link. Missing until then. */
   ownerId?: string;
+  /** A newer upload from the same account holds all of its task definitions. Its files are then deleted. */
+  replacedBy?: string;
+  replacedAt?: string;
 }
 
 export interface StoredPart {
@@ -61,11 +75,13 @@ export interface Storage {
   /** The parts S3 holds, or null once S3 no longer knows the upload. */
   listParts(record: UploadRecord): Promise<StoredPart[] | null>;
   joinParts(record: UploadRecord, parts: StoredPart[]): Promise<void>;
+  /** Marks an upload replaced. A rule on the bucket deletes its files a day later. */
+  retire(record: UploadRecord, replacedBy: string, at: Date): Promise<void>;
 }
 
 export interface UploadOptions {
   storage: Storage;
-  /** Where claim links open, for example https://app.surrender.ai. */
+  /** Where claim links open, for example https://app.pittari.com. */
   webUrl: string;
   maxUploadBytes: number;
   log?: Log;
@@ -88,29 +104,79 @@ export interface UploadSummary {
     onGitHub: boolean;
     sessionCount: number;
     tokenCount: number;
+    /** Working files uploaded with a project that has no repo. */
+    fileCount: number;
   }>;
+  /** The task definitions the upload holds the sessions and code of. Missing from uploads made before tasks were. */
+  tasks?: UploadTask[];
 }
+
+export interface UploadTask {
+  id: string;
+  commitCount: number;
+  /** Null when the CLI couldn't look them up. */
+  pullRequestCount: number | null;
+  /** The git history came with it. */
+  history: boolean;
+}
+
+/** An upload holds the task definitions picked from one quote, so this is far more than one has. */
+export const MAX_UPLOAD_TASKS = 100;
+const TASK_ID = /^tc_[0-9a-f]{24}$/;
 
 const text = (value: unknown, most: number) => (typeof value === "string" ? value.slice(0, most) : "");
 const whole = (value: unknown) => (Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : 0);
 
+function summarizeTasks(manifest: Record<string, unknown>): UploadTask[] {
+  const rows = (Array.isArray(manifest.tasks) ? manifest.tasks : []) as Record<string, unknown>[];
+  const code = (Array.isArray(manifest.code) ? manifest.code : []) as Record<string, unknown>[];
+  const withHistory = new Set(code.filter((c) => c && typeof c.history === "string").map((c) => c.repoFingerprint));
+  const seen = new Set<string>();
+  const tasks: UploadTask[] = [];
+  for (const t of rows) {
+    if (!t || typeof t !== "object" || typeof t.id !== "string" || !TASK_ID.test(t.id) || seen.has(t.id)) continue;
+    seen.add(t.id);
+    tasks.push({
+      id: t.id,
+      commitCount: whole(t.commitCount),
+      pullRequestCount:
+        t.pullRequestCount === null || t.pullRequestCount === undefined ? null : whole(t.pullRequestCount),
+      history: typeof t.repoFingerprint === "string" && withHistory.has(t.repoFingerprint),
+    });
+  }
+  if (tasks.length > MAX_UPLOAD_TASKS) {
+    throw new ApiError(
+      413,
+      `One upload can hold up to ${MAX_UPLOAD_TASKS} task definitions. Upload the rest separately.`,
+    );
+  }
+  return tasks;
+}
+
 function summarize(manifest: Record<string, unknown>): UploadSummary {
   const rows = (Array.isArray(manifest.projects) ? manifest.projects : []) as Record<string, unknown>[];
   return {
+    tasks: summarizeTasks(manifest),
     sessionCount: whole(manifest.sessionCount),
-    agents: (Array.isArray(manifest.agents) ? manifest.agents : []).slice(0, 20).map((a) => text(a, 40)).filter(Boolean),
-    projects: rows.filter((p) => p && typeof p === "object").map((p) => {
-      const remote = text(p.remote, 300) || null;
-      return {
-        // The CLI's ids can differ between machines. A repo is the same project in every upload.
-        id: remote ? `prj_${hash(remote.toLowerCase()).slice(0, 24)}` : text(p.id, 100) || text(p.name, 100),
-        name: text(p.name, 200) || "project",
-        remote,
-        onGitHub: p.onGitHub === true && /^github\.com\//i.test(remote ?? ""),
-        sessionCount: whole(p.sessionCount),
-        tokenCount: whole(p.tokenCount),
-      };
-    }),
+    agents: (Array.isArray(manifest.agents) ? manifest.agents : [])
+      .slice(0, 20)
+      .map((a) => text(a, 40))
+      .filter(Boolean),
+    projects: rows
+      .filter((p) => p && typeof p === "object")
+      .map((p) => {
+        const remote = text(p.remote, 300) || null;
+        return {
+          // The CLI's ids can differ between machines. A repo is the same project in every upload.
+          id: remote ? `prj_${hash(remote.toLowerCase()).slice(0, 24)}` : text(p.id, 100) || text(p.name, 100),
+          name: text(p.name, 200) || "project",
+          remote,
+          onGitHub: p.onGitHub === true && /^github\.com\//i.test(remote ?? ""),
+          sessionCount: whole(p.sessionCount),
+          tokenCount: whole(p.tokenCount),
+          fileCount: remote ? 0 : whole(p.fileCount),
+        };
+      }),
   };
 }
 
@@ -131,7 +197,7 @@ export function createUploadApi(options: UploadOptions) {
       const gb = (n: number) => `${(n / (1024 * MB)).toFixed(1)} GB`;
       throw new ApiError(
         413,
-        `This upload is ${gb(sizeBytes)} and the most one can be is ${gb(maxUploadBytes)}. Choose fewer projects and upload the rest separately.`,
+        `This upload is ${gb(sizeBytes)} and the most one can be is ${gb(maxUploadBytes)}. Upload fewer task definitions at a time.`,
       );
     }
     if (typeof cliVersion !== "string" || !/^[\w.+-]{1,32}$/.test(cliVersion)) {
@@ -145,7 +211,7 @@ export function createUploadApi(options: UploadOptions) {
       Buffer.byteLength(JSON.stringify(manifest)) > MAX_MANIFEST_BYTES ||
       Buffer.byteLength(JSON.stringify(summary)) > MAX_SUMMARY_BYTES
     ) {
-      throw new ApiError(413, "The manifest is too large. Choose fewer projects.");
+      throw new ApiError(413, "The manifest is too large. Upload fewer task definitions at a time.");
     }
 
     const at = now();
@@ -208,7 +274,10 @@ export function createUploadApi(options: UploadOptions) {
     if (record.status === "complete") {
       // Every part counts as sent. A CLI that missed the last reply then has nothing left to
       // send, and its call to finish is answered without looking at these.
-      return reply("complete", Array.from({ length: partCount(record) }, (_, i) => ({ partNumber: i + 1, etag: "" })));
+      return reply(
+        "complete",
+        Array.from({ length: partCount(record) }, (_, i) => ({ partNumber: i + 1, etag: "" })),
+      );
     }
     if (isExpired(record)) return reply("expired", []);
     const parts = await storage.listParts(record);
@@ -218,12 +287,15 @@ export function createUploadApi(options: UploadOptions) {
       return status({ ...record, status: "complete" });
     }
     const arrived = parts.filter((p) => p.sizeBytes === partLength(record, p.partNumber));
-    return reply("uploading", arrived.map(({ partNumber, etag }) => ({ partNumber, etag })));
+    return reply(
+      "uploading",
+      arrived.map(({ partNumber, etag }) => ({ partNumber, etag })),
+    );
   }
 
   async function partUrls(record: UploadRecord, req: ApiRequest): Promise<Reply> {
     if (record.status !== "uploading") throw new ApiError(409, "This upload has already finished.");
-    if (isExpired(record)) throw new ApiError(410, "This upload expired. Run surrender upload again.");
+    if (isExpired(record)) throw new ApiError(410, "This upload expired. Run pittari upload again.");
     const { partNumbers } = parseBody(req.body);
     const count = partCount(record);
     const valid =
@@ -231,7 +303,8 @@ export function createUploadApi(options: UploadOptions) {
       partNumbers.length >= 1 &&
       partNumbers.length <= MAX_PARTS_PER_REQUEST &&
       partNumbers.every((n) => Number.isInteger(n) && n >= 1 && n <= count);
-    if (!valid) throw new ApiError(400, `partNumbers must list 1 to ${MAX_PARTS_PER_REQUEST} parts, from 1 to ${count}.`);
+    if (!valid)
+      throw new ApiError(400, `partNumbers must list 1 to ${MAX_PARTS_PER_REQUEST} parts, from 1 to ${count}.`);
     const urls = await Promise.all(
       [...new Set(partNumbers as number[])].map(async (n) => [
         String(n),
@@ -249,10 +322,10 @@ export function createUploadApi(options: UploadOptions) {
 
   async function complete(record: UploadRecord, req: ApiRequest): Promise<Reply> {
     if (record.status === "complete") return { status: 200, body: { status: "complete" } };
-    if (isExpired(record)) throw new ApiError(410, "This upload expired. Run surrender upload again.");
+    if (isExpired(record)) throw new ApiError(410, "This upload expired. Run pittari upload again.");
     const { bundleSha256, sizeBytes, parts } = parseBody(req.body);
     if (bundleSha256 !== record.bundleSha256 || sizeBytes !== record.sizeBytes) {
-      throw new ApiError(400, "The bundle changed after the upload started. Run surrender upload --fresh.");
+      throw new ApiError(400, "The bundle changed after the upload started. Run pittari upload --fresh.");
     }
     if (!Array.isArray(parts)) throw new ApiError(400, "parts must be a list.");
 
@@ -260,7 +333,7 @@ export function createUploadApi(options: UploadOptions) {
     if (!stored) {
       // An earlier call joined the parts, then failed before it could say so.
       if (record.status === "completing") return finished(record);
-      throw new ApiError(410, "This upload expired. Run surrender upload again.");
+      throw new ApiError(410, "This upload expired. Run pittari upload again.");
     }
     const sent = new Map(parts.map((p) => [p?.partNumber, bareEtag(String(p?.etag ?? ""))]));
     const held = new Map(stored.map((p) => [p.partNumber, p]));
@@ -268,7 +341,7 @@ export function createUploadApi(options: UploadOptions) {
     for (let n = 1; n <= partCount(record); n++) {
       const part = held.get(n);
       if (!part || part.sizeBytes !== partLength(record, n) || bareEtag(part.etag) !== sent.get(n)) {
-        throw new ApiError(409, `Part ${n} is missing or changed. Run surrender upload again to continue.`);
+        throw new ApiError(409, `Part ${n} is missing or changed. Run pittari upload again to continue.`);
       }
       joined.push(part);
     }

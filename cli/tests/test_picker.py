@@ -8,7 +8,7 @@ import pytest
 from rich.console import Console
 from rich.text import Text
 
-from surrender import picker, projects
+from pittari import picker, projects
 
 
 def items(n: int = 5) -> list[picker.Item]:
@@ -209,3 +209,51 @@ def test_a_narrow_terminal_shortens_where_first_and_never_the_numbers(width: int
     assert lines[3].split()[-3:] == ["3", "492K", "No"]
     if width >= 112:
         assert "example-dev/widget-factory " in lines[2]
+
+
+# --- the menu: one choice -------------------------------------------------------
+
+
+def test_the_menu_starts_on_the_first_row_and_enter_picks_it():
+    menu = picker.Menu(3)
+    assert menu.cursor == 0 and menu.key(picker.ENTER) == "done" and menu.cursor == 0
+
+
+def test_the_menu_moves_with_the_arrows_and_wraps_at_both_ends():
+    menu = picker.Menu(3)
+    assert [menu.key(k) or menu.cursor for k in (picker.DOWN, picker.DOWN, picker.DOWN, picker.UP, picker.END, picker.HOME)] == [1, 2, 0, 2, 2, 0]
+    assert menu.key("x") is None and menu.cursor == 0  # any other key changes nothing
+    menu.key(picker.DOWN)
+    assert menu.key(picker.ENTER) == "done" and menu.cursor == 1
+
+
+def test_a_digit_picks_that_row_and_q_or_escape_backs_out():
+    menu = picker.Menu(3)
+    assert menu.key("3") == "done" and menu.cursor == 2
+    assert picker.Menu(3).key("4") is None and picker.Menu(3).key("0") is None
+    assert picker.Menu(3).key("q") == "cancel" and picker.Menu(3).key(picker.ESCAPE) == "cancel"
+
+
+def test_the_menu_marks_the_row_under_the_cursor():
+    menu = picker.Menu(2)
+    menu.key(picker.DOWN)
+    console = Console(file=io.StringIO(), width=80)
+    console.print(picker.render_menu(menu, [("Claude Code", "sends an outline to Anthropic"), ("Built-in rules", "nothing leaves your computer")], "Choose", ("A note.",)))
+    lines = console.file.getvalue().splitlines()
+    assert lines[0] == "Choose" and lines[1].startswith("  Claude Code     sends") and lines[2].startswith("❯ Built-in rules  nothing")
+    assert "A note." in lines[3] and picker.MENU_KEYS in lines[-1]
+
+
+def test_where_keys_cannot_be_read_the_same_question_is_typed(monkeypatch):
+    monkeypatch.setattr(picker, "_key_reader", lambda: None)
+    assert picker.pick_one(Console(file=io.StringIO()), [("a", ""), ("b", "")], title="t", typed=lambda: 1) == 1
+
+
+def test_picking_with_the_keys(monkeypatch):
+    keys = iter([picker.DOWN, picker.DOWN, picker.UP, picker.ENTER])
+    restored = []
+    monkeypatch.setattr(picker, "_key_reader", lambda: (lambda timeout: next(keys), lambda: restored.append(True)))
+    out = Console(file=io.StringIO(), force_terminal=True, width=80)
+    assert picker.pick_one(out, [("a", ""), ("b", ""), ("c", "")], title="t", typed=lambda: None) == 1
+    assert restored == [True]  # the terminal is put back
+

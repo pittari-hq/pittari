@@ -1,4 +1,4 @@
-"""A local stand-in for the surrender.AI upload API and its object storage."""
+"""A local stand-in for the Pittari upload API and its object storage."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class FakeApi:
-    def __init__(self, part_size: int = 1024) -> None:
+    def __init__(self, part_size: int = 1024, fail_cards: int = 0) -> None:
         self.part_size = part_size
         self.parts: dict[int, bytes] = {}
         self.put_calls: dict[int, int] = {}
@@ -21,6 +21,11 @@ class FakeApi:
         self.expire_once: set[int] = set()  # part numbers whose first URL is rejected with 403
         self.outage_after: int | None = None  # refuse every part once this many are stored
         self.gone = False  # the upload expired server-side
+        self.fail_cards = fail_cards  # the status to answer a card upload with, when not 0
+        self.requests: list[tuple[str, str, bytes]] = []  # every card call: method, path, body
+        self.web_url = "https://app.example.test"
+        self.rubric: dict | None = None  # served at GET /v1/rubric when set
+        self.rubric_requests: list[tuple[dict, bytes]] = []  # the headers and body of each rubric request
 
         api = self
 
@@ -48,8 +53,16 @@ class FakeApi:
                 return False
 
             def do_POST(self) -> None:
-                body = json.loads(self._body() or b"{}")
-                if self.path == "/v1/uploads":
+                raw = self._body()
+                body = json.loads(raw or b"{}")
+                if self.path == "/v1/cards":
+                    api.requests.append(("POST", self.path, raw))
+                    if api.fail_cards:
+                        self._json(api.fail_cards, {"error": "That card can't be accepted"})
+                        return
+                    ids = [c["id"] for c in body["cards"]]
+                    self._json(201, {"claimToken": "ccl_test", "claimUrl": f"{api.web_url}/claim/ccl_test", "cardIds": ids})
+                elif self.path == "/v1/uploads":
                     api.init_calls += 1
                     api.manifest = body.get("manifest")
                     api.parts.clear()
@@ -84,6 +97,13 @@ class FakeApi:
                     self._json(404, {"error": "Not found"})
 
             def do_GET(self) -> None:
+                if self.path.startswith("/v1/rubric"):
+                    api.rubric_requests.append((dict(self.headers), self._body() if self.headers.get("content-length") else b""))
+                    if api.rubric is None:
+                        self._json(404, {"error": "Not found"})
+                    else:
+                        self._json(200, api.rubric)
+                    return
                 if self.path != "/v1/uploads/upl_1":
                     self._json(404, {"error": "Not found"})
                     return

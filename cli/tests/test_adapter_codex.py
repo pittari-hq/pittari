@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from surrender import schema as S
-from surrender.adapters.codex import Codex
+from pittari import schema as S
+from pittari.adapters.codex import Codex
 
 ROOT = "0199aaaa-0000-7000-8000-000000000001"
 CHILD = "0199aaaa-0000-7000-8000-000000000002"

@@ -9,6 +9,7 @@ import {
   TextField,
   Title,
 } from "./ui";
+import { UsernameField, useUsernameState } from "./UsernameField";
 
 export const MIN_PASSWORD_LENGTH = 8;
 
@@ -49,6 +50,8 @@ export function AuthForm({
   const { register, login, signInWithGoogle } = useAuth();
   const location = useLocation();
   const [mode, setMode] = useState(initialMode);
+  const [username, setUsername] = useState("");
+  const usernameState = useUsernameState(username);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +63,7 @@ export function AuthForm({
     setBusy("form");
     try {
       if (mode === "register") {
-        await register({ name: email.split("@")[0], email, password });
+        await register({ username, email, password });
       } else {
         await login({ email, password });
       }
@@ -110,6 +113,14 @@ export function AuthForm({
         <span className="h-px flex-1 bg-line" />
       </div>
       <form onSubmit={submit} className="space-y-4">
+        {mode === "register" && (
+          // Anyone with a link to their task definitions sees this, so they choose it.
+          <UsernameField
+            value={username}
+            onChange={setUsername}
+            state={usernameState}
+          />
+        )}
         <TextField
           label="Email"
           type="email"
@@ -139,7 +150,9 @@ export function AuthForm({
           type="submit"
           full
           busy={busy === "form"}
-          disabled={busy !== null}
+          disabled={
+            busy !== null || (mode === "register" && usernameState === "taken")
+          }
           className="!mt-6"
         >
           {mode === "register" ? "Create account" : "Sign in"}
@@ -152,8 +165,8 @@ export function AuthForm({
             }}
           >
             {mode === "register"
-              ? "Have an account? Sign in"
-              : "New to surrender.AI? Create an account"}
+              ? "Already have an account? Sign in"
+              : "New to Pittari? Create an account"}
           </TextButton>
         </div>
       </form>

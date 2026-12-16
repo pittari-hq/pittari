@@ -50,11 +50,100 @@
   }
 }
 
+/*
+ * The loader: three squares run around a two-by-three grid, stretch into the logo's P, hold there, and run
+ * on. A step is 80ms and the P holds for 480ms, the same frames as the CLI's loading dots. Every square but
+ * the extra one (bottom right, not part of the logo) is lit for 800ms of the 1040ms loop.
+ */
+.fit-loader rect {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fit-cell 1040ms linear infinite;
+}
+
+/* The squares in the order they're drawn: bottom left, middle left, top left, top right, the piece, the extra one. */
+.fit-loader rect:nth-child(1) {
+  animation-delay: -160ms;
+}
+
+.fit-loader rect:nth-child(2) {
+  animation-delay: -80ms;
+}
+
+.fit-loader rect:nth-child(4) {
+  animation-delay: -960ms;
+}
+
+.fit-loader rect.fit-loader-piece {
+  animation-delay: -880ms;
+}
+
+.fit-loader rect.fit-loader-extra {
+  animation-name: fit-cell-extra;
+  animation-delay: -240ms;
+}
+
+@keyframes fit-cell {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  5%,
+  76.9% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  82%,
+  100% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes fit-cell-extra {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  5%,
+  23.1% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  28.2%,
+  100% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+@keyframes fit-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fit-loader rect {
+    animation: none !important;
+  }
+
+  .fit-loader rect.fit-loader-extra {
+    opacity: 0;
+  }
+
+  .fit-loader rect.fit-loader-piece {
+    animation: fit-pulse 2s ease-in-out infinite !important;
+    animation-duration: 2s !important;
+    animation-delay: 0s !important;
   }
 }

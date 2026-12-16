@@ -8,10 +8,17 @@ import {
   ListPartsCommand,
   NoSuchUpload,
   PutObjectCommand,
+  PutObjectTaggingCommand,
   S3Client,
   UploadPartCommand,
 } from "@aws-sdk/client-s3";
-import { DynamoDBDocumentClient, GetCommand, PutCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import {
+  DynamoDBDocumentClient,
+  GetCommand,
+  PutCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+} from "@aws-sdk/lib-dynamodb";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { claimKey } from "./accountStorage.ts";
 import { type Storage, type StoredPart, UPLOAD_TTL_MS, type UploadRecord } from "./uploads.ts";
@@ -24,6 +31,10 @@ const COUNTER_TTL_MS = 2 * DAY_MS;
 const RECORD_TTL_MS = UPLOAD_TTL_MS + DAY_MS;
 /** A rule on the bucket deletes anything that still carries this tag after 8 days. */
 const UNFINISHED_TAG = "state=unfinished";
+/** And anything with this one after a day. */
+const REPLACED_TAG = { Key: "state", Value: "replaced" };
+/** The record goes too, once the files have. */
+const REPLACED_RECORD_TTL_MS = 2 * DAY_MS;
 
 /** DynamoDB deletes an item some time after the second in its `expiresAt`. */
 const expiry = (from: number, ttlMs: number) => Math.floor((from + ttlMs) / 1000);
@@ -134,6 +145,25 @@ export function awsStorage(options: AwsStorageOptions): Storage {
           ConditionExpression: "attribute_exists(id) AND #status <> :complete",
           ExpressionAttributeNames: { "#status": "status" },
           ExpressionAttributeValues: { ":completing": "completing", ":complete": "complete" },
+        }),
+      );
+    },
+
+    async retire(record, replacedBy, at) {
+      for (const Key of [bundleKey(record.id), manifestKey(record.id)]) {
+        await s3.send(new PutObjectTaggingCommand({ Bucket, Key, Tagging: { TagSet: [REPLACED_TAG] } }));
+      }
+      await db.send(
+        new UpdateCommand({
+          TableName,
+          Key: { id: record.id },
+          UpdateExpression: "SET replacedBy = :by, replacedAt = :at, expiresAt = :gone",
+          ConditionExpression: "attribute_exists(id)",
+          ExpressionAttributeValues: {
+            ":by": replacedBy,
+            ":at": at.toISOString(),
+            ":gone": expiry(at.getTime(), REPLACED_RECORD_TTL_MS),
+          },
         }),
       );
     },

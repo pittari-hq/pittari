@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from surrender import schema as S
-from surrender.adapters import gemini_cli
-from surrender.adapters.gemini_cli import GeminiCli
+from pittari import schema as S
+from pittari.adapters import gemini_cli
+from pittari.adapters.gemini_cli import GeminiCli
 
 FIX = Path(__file__).parent / "fixtures" / "gemini_cli"
 ROOT = "/work/demo/widget-service"

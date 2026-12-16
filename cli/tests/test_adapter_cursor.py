@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from surrender import schema as S
-from surrender.adapters import cursor as cur
-from surrender.adapters.cursor import Cursor, connect_ro, uri_to_path
+from pittari import schema as S
+from pittari.adapters import cursor as cur
+from pittari.adapters.cursor import Cursor, connect_ro, uri_to_path
 
 
 class Store:

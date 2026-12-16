@@ -1,0 +1,263 @@
+{
+  "schema": "pittari.rubric/1",
+  "version": "2026-12-15.3",
+  "groups": {
+    "struggle": {
+      "score": "difficulty",
+      "weight": 0.55,
+      "recency": true
+    },
+    "task": {
+      "score": "difficulty",
+      "weight": 0.45
+    },
+    "spec": {
+      "score": "specClarity",
+      "weight": 1
+    },
+    "verify": {
+      "score": "verifiability",
+      "weight": 1
+    },
+    "done": {
+      "score": "completeness",
+      "weight": 1
+    }
+  },
+  "questions": [
+    {
+      "id": "missed_criterion",
+      "group": "struggle",
+      "weight": 2,
+      "ask": "Did the first result the agent presented as finished miss a requirement the person had already stated?"
+    },
+    {
+      "id": "claimed_done_early",
+      "group": "struggle",
+      "weight": 2,
+      "ask": "Did the agent say the work was done when it wasn't?"
+    },
+    {
+      "id": "person_found_bug",
+      "group": "struggle",
+      "weight": 2,
+      "ask": "Did the person point out a bug the agent had missed?"
+    },
+    {
+      "id": "wrong_approach",
+      "group": "struggle",
+      "weight": 1,
+      "ask": "Did the agent spend a substantial part of the session on an approach it later abandoned because it didn't work?"
+    },
+    {
+      "id": "person_gave_key_fix",
+      "group": "struggle",
+      "weight": 2,
+      "ask": "Did the person provide the idea or fix that got the work past its main obstacle?"
+    },
+    {
+      "id": "person_finished_part",
+      "group": "struggle",
+      "weight": 1,
+      "ask": "Did the person finish any work the agent was supposed to do?"
+    },
+    {
+      "id": "left_unfinished",
+      "group": "struggle",
+      "weight": 1,
+      "ask": "Was any of the task still unfinished when the session ended?"
+    },
+    {
+      "id": "setup_struggle",
+      "group": "struggle",
+      "weight": 0,
+      "cancels": [
+        "struggle"
+      ],
+      "ask": "Was most of the agent's trouble caused by the setup (missing dependencies, broken tools, permissions) rather than the task?"
+    },
+    {
+      "id": "requirements_changed",
+      "group": "struggle",
+      "weight": 0,
+      "cancels": [
+        "missed_criterion",
+        "person_gave_key_fix"
+      ],
+      "ask": "Were most of the person's corrections new or changed requirements, rather than fixes to the agent's mistakes?"
+    },
+    {
+      "id": "specialist_knowledge",
+      "group": "task",
+      "weight": 2,
+      "ask": "Did any required step call for specialist knowledge in an area such as concurrency, numerical methods, security or a specific protocol?"
+    },
+    {
+      "id": "cross_cutting",
+      "group": "task",
+      "weight": 1,
+      "ask": "Did the change depend on how several parts of the codebase interact?"
+    },
+    {
+      "id": "cause_had_to_be_found",
+      "group": "task",
+      "weight": 1,
+      "ask": "Did the task require finding a cause the request hadn't identified?"
+    },
+    {
+      "id": "many_approaches",
+      "group": "task",
+      "weight": 1,
+      "ask": "Were there several plausible ways to do the task, with a risk of major rework or another serious cost if the agent chose poorly?"
+    },
+    {
+      "id": "beyond_new_grad",
+      "group": "task",
+      "weight": 2,
+      "ask": "Did the task require a step that a capable new graduate would need help to complete?"
+    },
+    {
+      "id": "mostly_volume",
+      "group": "task",
+      "weight": -2,
+      "ask": "Did most of the work consist of repeating the same kind of simple edit?"
+    },
+    {
+      "id": "goal_up_front",
+      "group": "spec",
+      "weight": 2,
+      "ask": "Is the goal stated in the person's first message?"
+    },
+    {
+      "id": "done_state_described",
+      "group": "spec",
+      "weight": 2,
+      "ask": "Does the request describe what the finished work looks like?"
+    },
+    {
+      "id": "constraints_stated",
+      "group": "spec",
+      "weight": 1,
+      "ask": "Does the request state its constraints, such as what not to change, limits or compatibility?"
+    },
+    {
+      "id": "agreed_done",
+      "group": "spec",
+      "weight": 2,
+      "ask": "Would 2 engineers reading the request use the same criteria to decide whether the work was done?"
+    },
+    {
+      "id": "requirements_added_later",
+      "group": "spec",
+      "weight": -2,
+      "ask": "Did the person add or change requirements after the first message?"
+    },
+    {
+      "id": "over_1h",
+      "hours": 1,
+      "ask": "Would a capable engineer who is new to this codebase need more than 1 hour to do this without AI?"
+    },
+    {
+      "id": "over_4h",
+      "hours": 4,
+      "ask": "Would a capable engineer who is new to this codebase need more than 4 hours to do this without AI?"
+    },
+    {
+      "id": "over_16h",
+      "hours": 16,
+      "ask": "Would a capable engineer who is new to this codebase need more than 16 hours to do this without AI?"
+    },
+    {
+      "id": "over_40h",
+      "hours": 40,
+      "ask": "Would a capable engineer who is new to this codebase need more than 40 hours to do this without AI?"
+    },
+    {
+      "id": "over_80h",
+      "hours": 80,
+      "ask": "Would a capable engineer who is new to this codebase need more than 80 hours to do this without AI?"
+    },
+    {
+      "id": "over_160h",
+      "hours": 160,
+      "ask": "Would a capable engineer who is new to this codebase need more than 160 hours to do this without AI?"
+    },
+    {
+      "id": "over_320h",
+      "hours": 320,
+      "ask": "Would a capable engineer who is new to this codebase need more than 320 hours to do this without AI?"
+    },
+    {
+      "id": "tests_ran",
+      "group": "verify",
+      "weight": 2,
+      "ask": "Did tests run or change in the session?"
+    },
+    {
+      "id": "test_fails_then_passes",
+      "group": "verify",
+      "weight": 3,
+      "ask": "Did the same test fail before the change and pass afterward?"
+    },
+    {
+      "id": "tests_could_be_written",
+      "group": "verify",
+      "weight": 1,
+      "ask": "Could someone use the stated criteria for success to write tests that check each required outcome?"
+    },
+    {
+      "id": "runs_on_clean_machine",
+      "group": "verify",
+      "weight": 2,
+      "ask": "Could someone build and run the project on a clean machine without using the person's secrets or accounts and without connecting to live outside services?"
+    },
+    {
+      "id": "needs_human_judgment",
+      "group": "verify",
+      "weight": -3,
+      "ask": "Does checking any required part of the result take human judgment, such as deciding whether the writing suits its audience?"
+    },
+    {
+      "id": "requirements_met",
+      "group": "done",
+      "weight": 3,
+      "ask": "Does the outline show that the final result met every stated requirement that still applied?"
+    },
+    {
+      "id": "person_accepted",
+      "group": "done",
+      "weight": 2,
+      "ask": "Did the person explicitly approve the final result?"
+    },
+    {
+      "id": "tests_pass_at_end",
+      "group": "done",
+      "weight": 2,
+      "ask": "Did the last test run in the session pass?"
+    },
+    {
+      "id": "committed",
+      "group": "done",
+      "weight": 1,
+      "ask": "Were the changes committed?"
+    },
+    {
+      "id": "known_problems_left",
+      "group": "done",
+      "weight": -3,
+      "ask": "When the session ended, was a known bug still open or a test still failing?"
+    }
+  ],
+  "frontierScore": {
+    "weights": {
+      "difficulty": 0.6,
+      "hours": 0.25,
+      "specClarity": 0.15
+    },
+    "scales": {
+      "verifiability": 0.7,
+      "completeness": 0.6
+    },
+    "hoursFull": 320
+  }
+}

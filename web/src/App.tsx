@@ -9,28 +9,28 @@ import {
 import { MotionConfig } from "framer-motion";
 import { AuthProvider } from "./context/AuthContext";
 import { AgreementsPage } from "./pages/AgreementsPage";
+import { CardPage } from "./pages/CardPage";
 import { ClaimPage } from "./pages/ClaimPage";
-import {
-  GitHubCallbackPage,
-  GitHubDemoPage,
-  GitHubStartPage,
-} from "./pages/GitHubPages";
 import { HowItWorksPage } from "./pages/HowItWorksPage";
 import { BountyPage } from "./pages/BountyPage";
 import { HomePage } from "./pages/HomePage";
 import { PrivacyPage } from "./pages/PrivacyPage";
+import { FaqPage } from "./pages/FaqPage";
+import { ProfilePage } from "./pages/ProfilePage";
 import { QuotePage } from "./pages/QuotePage";
-import { ProcessingPage } from "./pages/ProcessingPage";
-import { ReposPage } from "./pages/ReposPage";
 import { DeletedPage, SettingsPage } from "./pages/SettingsPage";
-import { GoogleCallbackPage, StartPage, UploadPage } from "./pages/StartPage";
+import { UsernamePage } from "./pages/UsernamePage";
+import { GoogleCallbackPage, StartPage } from "./pages/StartPage";
 import {
   AGREEMENTS_PATH,
+  cardPath,
+  FAQ_PATH,
   HOW_IT_WORKS_PATH,
-  UPLOAD_PATH,
   PRIVACY_PATH,
+  profilePath,
   QUOTE_PATH,
   START_PATH,
+  USERNAME_PATH,
 } from "./lib/routes";
 
 function ScrollToTop() {
@@ -47,8 +47,7 @@ export function AppRoutes() {
       <AuthProvider>
         <ScrollToTop />
         <Routes>
-          <Route path="/" element={<HomePage tab="tasks" />} />
-          <Route path="/projects" element={<HomePage tab="projects" />} />
+          <Route path="/" element={<HomePage tab="cards" />} />
           <Route path="/bounties" element={<HomePage tab="bounties" />} />
           <Route path="/bounties/:id" element={<BountyPage />} />
           <Route path={START_PATH} element={<StartPage />} />
@@ -57,18 +56,16 @@ export function AppRoutes() {
             element={<GoogleCallbackPage />}
           />
           <Route path="/claim/:token" element={<ClaimPage />} />
+          <Route path={cardPath(":id")} element={<CardPage />} />
+          <Route path={profilePath(":profileId")} element={<ProfilePage />} />
+          <Route path={USERNAME_PATH} element={<UsernamePage />} />
           <Route path={HOW_IT_WORKS_PATH} element={<HowItWorksPage />} />
           <Route path={QUOTE_PATH} element={<QuotePage />} />
           <Route path={AGREEMENTS_PATH} element={<AgreementsPage />} />
-          <Route path={UPLOAD_PATH} element={<UploadPage />} />
-          <Route path="/onboarding/:id/repos" element={<ReposPage />} />
-          <Route path="/listings/:id/processing" element={<ProcessingPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path={PRIVACY_PATH} element={<PrivacyPage />} />
+          <Route path={FAQ_PATH} element={<FaqPage />} />
           <Route path="/deleted" element={<DeletedPage />} />
-          <Route path="/github/start/:id" element={<GitHubStartPage />} />
-          <Route path="/github/callback" element={<GitHubCallbackPage />} />
-          <Route path="/github/demo/:id" element={<GitHubDemoPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </AuthProvider>

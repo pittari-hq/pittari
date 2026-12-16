@@ -7,9 +7,21 @@
  */
 import { POLICY_VERSIONS } from "../../web/src/legal/policies.ts";
 import type { Google, GoogleIdentity, GoogleTrip } from "./google.ts";
-import { answer, ApiError, type ApiRequest, bearer, hash, type Log, networkOf, newId, ok, parseBody, type Reply } from "./http.ts";
+import {
+  answer,
+  ApiError,
+  type ApiRequest,
+  bearer,
+  hash,
+  type Log,
+  networkOf,
+  newId,
+  ok,
+  parseBody,
+  type Reply,
+} from "./http.ts";
 import { checkPassword, hashPassword } from "./passwords.ts";
-import type { UploadRecord } from "./uploads.ts";
+import type { UploadRecord, UploadTask } from "./uploads.ts";
 
 const MINUTE_MS = 60 * 1000;
 export const SESSION_TTL_MS = 30 * 24 * 60 * MINUTE_MS;
@@ -21,19 +33,32 @@ const MAX_PASSWORD_LENGTH = 256;
 /** Counted before a password is checked, so guessing is slow and can't tie up the server. */
 export const NETWORK_LIMIT = { tries: 30, windowMs: 15 * MINUTE_MS };
 export const EMAIL_LIMIT = { tries: 50, windowMs: 60 * MINUTE_MS };
+/** The sign-up form asks whether a username is free as it is typed, so this allows many more than a sign-in. */
+export const USERNAME_CHECK_LIMIT = { tries: 300, windowMs: 15 * MINUTE_MS };
+
+/** 3 to 20 lowercase letters, digits and hyphens, starting with a letter or digit. */
+const USERNAME = /^[a-z0-9][a-z0-9-]{2,19}$/;
+const USERNAME_TAKEN = "That username is taken.";
 
 export interface PolicyAcceptance {
   usageAgreementVersion: string;
   privacyPolicyVersion: string;
   sellerLicensingVersion: string;
-  ownershipAttestation: true;
+  /** Only on an acceptance from before the terms of use covered it. Nothing asks for it now. */
+  ownershipAttestation?: true;
   acceptedAt: string;
 }
 
 export interface UserRecord {
   id: string;
   email: string;
+  /** What the account was called before usernames. Public pages show it only while there is no username. */
   name: string;
+  /**
+   * Lowercase, and no two accounts share one. Missing for an account made with Google or from before
+   * usernames, until it picks one.
+   */
+  username?: string;
   createdAt: string;
   /** Missing for an account that signs in with Google. */
   passwordHash?: string;
@@ -45,6 +70,10 @@ export interface UserRecord {
   quoteRequestedAt?: string;
   /** Ids of the uploads this account claimed. */
   uploads?: Set<string>;
+  /** What public pages call this account, so they never show its id or email. Older accounts get one when next seen. */
+  profileId?: string;
+  /** Ids of the task definitions this account holds. */
+  cards?: Set<string>;
 }
 
 export interface Session {
@@ -56,11 +85,20 @@ export interface Session {
 export interface AccountStorage {
   /** Counts one try. False once `key` has had `tries` of them in this window. */
   allow(key: string, limit: { tries: number; windowMs: number }, now: Date): Promise<boolean>;
-  /** False when the email or the Google account already has an account. */
-  createUser(user: UserRecord): Promise<boolean>;
+  /**
+   * All or nothing. `username-taken` when another account has the username, `account-exists` when the
+   * email or the Google account already has an account.
+   */
+  createUser(user: UserRecord): Promise<"created" | "account-exists" | "username-taken">;
+  findByUsername(username: string): Promise<UserRecord | null>;
+  /** For an account with no username. Null when it already has one, or another account took this one. */
+  setUsername(userId: string, username: string): Promise<UserRecord | null>;
   getUser(id: string): Promise<UserRecord | null>;
   findByEmail(email: string): Promise<UserRecord | null>;
   findByGoogle(sub: string): Promise<UserRecord | null>;
+  findByProfile(profileId: string): Promise<UserRecord | null>;
+  /** For an account from before profiles. Keeps the one it has when another request got there first. */
+  addProfile(userId: string, profileId: string): Promise<UserRecord>;
   /** Moves an account to signing in with Google: its password stops working and every session ends. */
   switchToGoogle(user: UserRecord, sub: string): Promise<UserRecord>;
   /** Keeps the first time, if there already is one. */
@@ -87,6 +125,35 @@ export interface AccountOptions {
   now?: () => Date;
   /** Only tests change this: the real cost makes each sign-in take a moment. */
   passwordCost?: number;
+  /** Marks an upload whose task definitions all came again in a newer one, so its files are deleted. */
+  retireUpload?: (upload: UploadRecord, replacedBy: string, at: Date) => Promise<void>;
+}
+
+/**
+ * A task definition counts only in the newest upload that holds it: uploading a task again replaces it.
+ * `kept` is what each upload still holds. `replaced` names, for each upload that holds nothing anymore,
+ * the newer upload that took its place.
+ */
+export function newestUploads(uploads: UploadRecord[]): {
+  kept: Map<string, UploadTask[]>;
+  replaced: Map<string, string>;
+} {
+  const newestFirst = [...uploads].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  const holder = new Map<string, string>();
+  const kept = new Map<string, UploadTask[]>();
+  const replaced = new Map<string, string>();
+  for (const upload of newestFirst) {
+    const tasks = upload.summary.tasks ?? [];
+    const mine = tasks.filter((t) => !holder.has(t.id));
+    kept.set(upload.id, mine);
+    if (tasks.length && !mine.length) {
+      // Named after the newest upload that holds any of its tasks.
+      const holders = new Set(tasks.map((t) => holder.get(t.id)));
+      replaced.set(upload.id, newestFirst.find((u) => holders.has(u.id))!.id);
+    }
+    for (const t of mine) holder.set(t.id, upload.id);
+  }
+  return { kept, replaced };
 }
 
 /** Agreeing covers the versions that were shown. A newer one has to be agreed to again. */
@@ -102,8 +169,10 @@ function isCurrent(accepted: PolicyAcceptance | undefined): accepted is PolicyAc
 function toUser(user: UserRecord) {
   return {
     id: user.id,
+    profileId: user.profileId ?? null,
     email: user.email,
     name: user.name,
+    username: user.username ?? null,
     createdAt: user.createdAt,
     policiesAccepted: isCurrent(user.policiesAccepted) ? user.policiesAccepted : null,
     tutorialCompletedAt: user.tutorialCompletedAt ?? null,
@@ -112,7 +181,7 @@ function toUser(user: UserRecord) {
 }
 
 /** An upload as the web app's `Listing`. Repos, tasks and estimates aren't part of this server yet. */
-function toListing(upload: UploadRecord, claimToken = "") {
+function toListing(upload: UploadRecord, claimToken = "", tasks = upload.summary.tasks ?? []) {
   const { sessionCount, agents, projects } = upload.summary;
   return {
     id: upload.listingId,
@@ -123,13 +192,17 @@ function toListing(upload: UploadRecord, claimToken = "") {
     createdAt: upload.createdAt,
     sessionCount,
     agents,
-    projects: projects.map((p) => ({ ...p, connected: false })),
+    // Uploads from before files were sent have no file count.
+    projects: projects.map((p) => ({ ...p, fileCount: p.fileCount ?? 0, connected: false })),
     github: [],
-    tokenCount: projects.reduce((sum, p) => sum + (p.onGitHub ? p.tokenCount : 0), 0),
+    // What could become tasks: repos that can be connected, and projects whose files were uploaded.
+    tokenCount: projects.reduce((sum, p) => sum + (p.onGitHub || (p.fileCount ?? 0) > 0 ? p.tokenCount : 0), 0),
     estimate: { lowUsd: 0, highUsd: 0 },
     processingStages: [],
     processingEtaText: "",
     tasks: [],
+    // The task definitions whose sessions and code came in this upload.
+    taskDefinitions: tasks,
     buyerSamples: [],
   };
 }
@@ -142,10 +215,42 @@ function toClaim(upload: UploadRecord, claimToken: string) {
   return { ...listing, ownerId: null, projects };
 }
 
-function readEmail(value: unknown): string {
+export function readEmail(value: unknown): string {
   const email = typeof value === "string" ? value.trim().toLowerCase() : "";
-  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, "Enter a valid email address.");
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+    throw new ApiError(400, "Enter a valid email address.");
   return email;
+}
+
+/** Usernames ignore case, so one is always kept and compared in lowercase. */
+export function readUsername(value: unknown): string {
+  const username = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!USERNAME.test(username)) {
+    throw new ApiError(400, "Use 3 to 20 lowercase letters, numbers or hyphens for your username.");
+  }
+  return username;
+}
+
+/** What public pages call an account. */
+export const shownAs = (user: UserRecord): string => user.username ?? user.name;
+
+type Profiles = Pick<AccountStorage, "addProfile">;
+
+/** An account from before profiles gets its public id the first time it is seen again. */
+const withProfile = (storage: Profiles, user: UserRecord): Promise<UserRecord> =>
+  user.profileId ? Promise.resolve(user) : storage.addProfile(user.id, newId("prf"));
+
+/** The account whose session came with the request. Every API finds who is signed in this way. */
+export async function signedInUser(
+  storage: Pick<AccountStorage, "getSession" | "getUser"> & Profiles,
+  req: ApiRequest,
+  now: Date,
+): Promise<UserRecord> {
+  const token = bearer(req);
+  const session = token && (await storage.getSession(hash(token)));
+  const user = session && session.expiresAt > now ? await storage.getUser(session.userId) : null;
+  if (!session || !user || user.sessionVersion !== session.version) throw new ApiError(401, "Sign in first.");
+  return withProfile(storage, user);
 }
 
 export function createAccountApi(options: AccountOptions) {
@@ -165,7 +270,8 @@ export function createAccountApi(options: AccountOptions) {
     if (!allowed) throw new ApiError(429, "Too many tries. Wait a few minutes, then try again.");
   }
 
-  async function signedIn(user: UserRecord): Promise<Reply> {
+  async function signedIn(found: UserRecord): Promise<Reply> {
+    const user = await withProfile(storage, found);
     const accessToken = newId("ses", 32);
     await storage.saveSession(hash(accessToken), {
       userId: user.id,
@@ -175,17 +281,12 @@ export function createAccountApi(options: AccountOptions) {
     return ok({ user: toUser(user), accessToken });
   }
 
-  async function currentUser(req: ApiRequest): Promise<UserRecord> {
-    const token = bearer(req);
-    const session = token && (await storage.getSession(hash(token)));
-    const user = session && session.expiresAt > now() ? await storage.getUser(session.userId) : null;
-    if (!session || !user || user.sessionVersion !== session.version) throw new ApiError(401, "Sign in first.");
-    return user;
-  }
+  const currentUser = (req: ApiRequest) => signedInUser(storage, req, now());
 
   async function register(req: ApiRequest): Promise<Reply> {
     const body = parseBody(req.body);
     const email = readEmail(body.email);
+    const username = readUsername(body.username);
     const { password } = body;
     if (typeof password !== "string" || [...password].length < MIN_PASSWORD_LENGTH) {
       throw new ApiError(400, `Use at least ${MIN_PASSWORD_LENGTH} characters for your password.`);
@@ -196,16 +297,21 @@ export function createAccountApi(options: AccountOptions) {
     await limitTries(req, email);
     const taken = new ApiError(409, "Try signing in with this email.");
     if (await storage.findByEmail(email)) throw taken;
-    const name = typeof body.name === "string" ? body.name.trim().slice(0, 100) : "";
+    if (await storage.findByUsername(username)) throw new ApiError(409, USERNAME_TAKEN);
     const user: UserRecord = {
       id: newId("usr"),
+      profileId: newId("prf"),
       email,
-      name: name || email.split("@")[0],
+      name: username,
+      username,
       createdAt: now().toISOString(),
       passwordHash: await hashPassword(password, options.passwordCost),
       sessionVersion: 1,
     };
-    if (!(await storage.createUser(user))) throw taken;
+    // The two checks above only give a quicker answer. This write is what keeps a username to one account.
+    const created = await storage.createUser(user);
+    if (created === "username-taken") throw new ApiError(409, USERNAME_TAKEN);
+    if (created !== "created") throw taken;
     log({ event: "account.created", userId: user.id, with: "password" });
     return signedIn(user);
   }
@@ -247,13 +353,15 @@ export function createAccountApi(options: AccountOptions) {
     }
     const user: UserRecord = {
       id: newId("usr"),
+      profileId: newId("prf"),
       email: identity.email,
       name: identity.email.split("@")[0],
       createdAt: now().toISOString(),
       googleSub: identity.sub,
       sessionVersion: 1,
     };
-    if (!(await storage.createUser(user))) throw new ApiError(409, "Try signing in again.");
+    // Google gives no username. The account picks one the first time it opens the web app.
+    if ((await storage.createUser(user)) !== "created") throw new ApiError(409, "Try signing in again.");
     log({ event: "account.created", userId: user.id, with: "google" });
     return user;
   }
@@ -268,15 +376,37 @@ export function createAccountApi(options: AccountOptions) {
     return signedIn(await accountFor(await google.identify(code, trip)));
   }
 
+  /** Anyone may ask, signed in or not: usernames are public, and the sign-up form asks as it is typed. */
+  async function usernameAvailable(req: ApiRequest, typed: string): Promise<Reply> {
+    let username: string;
+    try {
+      username = readUsername(decodeURIComponent(typed));
+    } catch {
+      // One that breaks the rules can't be taken by anyone.
+      return ok({ available: false });
+    }
+    if (!(await storage.allow(`usernames network ${networkOf(req.ip)}`, USERNAME_CHECK_LIMIT, now()))) {
+      throw new ApiError(429, "Too many tries. Wait a few minutes, then try again.");
+    }
+    return ok({ available: !(await storage.findByUsername(username)) });
+  }
+
+  async function chooseUsername(req: ApiRequest): Promise<Reply> {
+    const user = await currentUser(req);
+    const username = readUsername(parseBody(req.body).username);
+    if (user.username) throw new ApiError(409, "This account already has a username.");
+    const changed = await storage.setUsername(user.id, username);
+    if (!changed) throw new ApiError(409, USERNAME_TAKEN);
+    return ok(toUser(changed));
+  }
+
   async function acceptPolicies(req: ApiRequest): Promise<Reply> {
     const user = await currentUser(req);
     const body = parseBody(req.body);
-    if (body.ownershipAttestation !== true) throw new ApiError(400, "Confirm you have the right to license this.");
     const acceptance = {
       usageAgreementVersion: body.usageAgreementVersion,
       privacyPolicyVersion: body.privacyPolicyVersion,
       sellerLicensingVersion: body.sellerLicensingVersion,
-      ownershipAttestation: true,
       acceptedAt: now().toISOString(),
     } as PolicyAcceptance;
     if (!isCurrent(acceptance)) throw new ApiError(409, "The agreements changed. Reload the page to see the new ones.");
@@ -296,13 +426,37 @@ export function createAccountApi(options: AccountOptions) {
       throw new ApiError(409, "This upload already belongs to another account.");
     }
     if (!upload.ownerId) log({ event: "upload.claimed", uploadId: upload.id, userId: user.id });
-    return ok(toListing({ ...upload, ownerId: user.id }, token));
+    const mine = await ownedBy(user, [upload.id]);
+    const { kept } = newestUploads(mine);
+    await retireReplaced(mine);
+    return ok(toListing({ ...upload, ownerId: user.id }, token, kept.get(upload.id)));
   }
 
-  async function myUploads(req: ApiRequest): Promise<UploadRecord[]> {
-    const user = await currentUser(req);
-    const uploads = await storage.getUploads([...(user.uploads ?? [])]);
-    return uploads.filter((u) => u.ownerId === user.id);
+  async function ownedBy(user: UserRecord, more: string[] = []): Promise<UploadRecord[]> {
+    const uploads = await storage.getUploads([...new Set([...(user.uploads ?? []), ...more])]);
+    return uploads.filter((u) => u.ownerId === user.id && !u.replacedAt);
+  }
+
+  /** Older uploads whose task definitions all came again are deleted. A failure only delays that. */
+  async function retireReplaced(uploads: UploadRecord[]): Promise<void> {
+    const { replaced } = newestUploads(uploads);
+    for (const upload of uploads) {
+      const by = replaced.get(upload.id);
+      if (!by || !options.retireUpload) continue;
+      try {
+        await options.retireUpload(upload, by, now());
+        log({ event: "upload.replaced", uploadId: upload.id, replacedBy: by });
+      } catch (err) {
+        log({ event: "upload.replace_failed", uploadId: upload.id, error: String(err) });
+      }
+    }
+  }
+
+  /** The account's uploads as listings, leaving out any a newer upload replaced. */
+  async function myListings(req: ApiRequest) {
+    const mine = await ownedBy(await currentUser(req));
+    const { kept, replaced } = newestUploads(mine);
+    return mine.filter((u) => !replaced.has(u.id)).map((u) => toListing(u, "", kept.get(u.id)));
   }
 
   async function route(req: ApiRequest): Promise<Reply> {
@@ -326,19 +480,24 @@ export function createAccountApi(options: AccountOptions) {
         return ok(toUser(await storage.completeTutorial((await currentUser(req)).id, now())));
       case "POST /v1/account/policies/accept":
         return acceptPolicies(req);
+      case "POST /v1/account/username":
+        return chooseUsername(req);
       case "GET /v1/listings":
-        return ok((await myUploads(req)).map((u) => toListing(u)));
+        return ok(await myListings(req));
     }
+    const username = /^\/v1\/usernames\/([^/]{1,100})$/.exec(req.path);
+    if (username && req.method === "GET") return usernameAvailable(req, username[1]);
+
     const claim = /^\/v1\/claim\/(clm_[\w-]{1,64})(\/attach)?$/.exec(req.path);
     if (claim && req.method === "GET" && !claim[2]) return ok(toClaim(await claimed(claim[1]), claim[1]));
     if (claim && req.method === "POST" && claim[2]) return attach(req, claim[1]);
 
     const listing = /^\/v1\/listings\/(lst_[\w-]{1,64})$/.exec(req.path);
     if (listing && req.method === "GET") {
-      const found = (await myUploads(req)).find((u) => u.listingId === listing[1]);
+      const found = (await myListings(req)).find((l) => l.id === listing[1]);
       // Someone else's listing and one that doesn't exist get the same answer.
       if (!found) throw new ApiError(404, "Listing not found.");
-      return ok(toListing(found));
+      return ok(found);
     }
     throw new ApiError(404, "Not found.");
   }

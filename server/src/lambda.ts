@@ -2,6 +2,8 @@
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
 import { createAccountApi } from "./accounts.ts";
 import { accountStorage } from "./accountStorage.ts";
+import { createCardApi } from "./cards.ts";
+import { cardStorage } from "./cardStorage.ts";
 import { createGoogle } from "./google.ts";
 import type { Log } from "./http.ts";
 import { awsStorage } from "./storage.ts";
@@ -37,8 +39,18 @@ const webUrl = setting("WEB_URL").replace(/\/+$/, "");
 const googleClientId = process.env.GOOGLE_CLIENT_ID;
 const log: Log = (line) => console.log(JSON.stringify(line));
 
+const accountRecords = accountStorage({ table: setting("TABLE") });
+
+const uploadStorage = awsStorage({
+  bucket: setting("BUCKET"),
+  table: setting("TABLE"),
+  dailyBytesPerNetwork: Number(setting("DAILY_BYTES_PER_NETWORK")),
+  dailyBytesTotal: Number(setting("DAILY_BYTES_TOTAL")),
+});
+
 const accounts = createAccountApi({
-  storage: accountStorage({ table: setting("TABLE") }),
+  storage: accountRecords,
+  retireUpload: (upload, replacedBy, at) => uploadStorage.retire(upload, replacedBy, at),
   google: googleClientId
     ? createGoogle({
         clientId: googleClientId,
@@ -50,20 +62,28 @@ const accounts = createAccountApi({
 });
 
 const uploads = createUploadApi({
-  storage: awsStorage({
-    bucket: setting("BUCKET"),
-    table: setting("TABLE"),
-    dailyBytesPerNetwork: Number(setting("DAILY_BYTES_PER_NETWORK")),
-    dailyBytesTotal: Number(setting("DAILY_BYTES_TOTAL")),
-  }),
+  storage: uploadStorage,
   webUrl,
   maxUploadBytes: Number(setting("MAX_UPLOAD_BYTES")),
   log,
 });
 
+const cards = createCardApi({
+  storage: cardStorage({ table: setting("TABLE") }),
+  accounts: accountRecords,
+  webUrl,
+  log,
+});
+
+function apiFor(path: string) {
+  if (/^\/(health$|v1\/uploads(\/|$))/.test(path)) return uploads;
+  if (/^\/v1\/(cards|card-claims|public|rubric)(\/|$)/.test(path)) return cards;
+  return accounts;
+}
+
 export async function handler(event: HttpEvent) {
   const { method, sourceIp } = event.requestContext.http;
-  const api = /^\/(health$|v1\/uploads(\/|$))/.test(event.rawPath) ? uploads : accounts;
+  const api = apiFor(event.rawPath);
   const { status, body } = await api({
     method,
     path: event.rawPath,

@@ -4,8 +4,8 @@ from pathlib import Path
 
 from conftest import basic_steps, git, write_sessions
 
-from surrender import cli, collector, packager, repos
-from surrender.config import Config
+from pittari import cli, collector, packager, repos
+from pittari.config import Config
 
 
 class ListSink:
@@ -42,7 +42,7 @@ def test_counts_tokens_and_never_prices_them(tmp_path: Path, checkout: Path):
     path = write_sessions(tmp_path / "s.jsonl", [{"id": "a", "cwd": str(checkout), "steps": steps}])
     res = collect(path)
     assert res.content_tokens == 1_000_000
-    # Pricing happens on surrender.AI's side, per task. Nothing here carries a dollar figure.
+    # Pricing happens on Pittari's side, per task. Nothing here carries a dollar figure.
     assert not hasattr(res, "estimated_value_usd")
     assert all("estimated_value_usd" not in row for row in res.repos + res.projects)
 

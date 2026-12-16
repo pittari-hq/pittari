@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from surrender import schema as S
-from surrender.adapters import antigravity as ag
-from surrender.adapters.antigravity import Antigravity
+from pittari import schema as S
+from pittari.adapters import antigravity as ag
+from pittari.adapters.antigravity import Antigravity
 
 CONV = "aaaaaaaa-1111-4222-8333-000000000001"
 CHILD = "aaaaaaaa-1111-4222-8333-000000000002"

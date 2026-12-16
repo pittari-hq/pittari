@@ -11,3 +11,7 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </StrictMode>,
 );
+
+// Local development only: a switch on the page for editing its text in place. Never in a build.
+if (import.meta.env.DEV)
+  void import("./lib/editMode").then((m) => m.startEditMode());

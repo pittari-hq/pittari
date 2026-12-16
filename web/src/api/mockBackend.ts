@@ -1,857 +1,269 @@
 import { BOUNTIES } from "../data/bounties";
-import { addRanges } from "../lib/money";
-import { sameProject } from "../lib/projects";
+import { DEMO_CARDS } from "../data/demoCards";
+import { readTaskCards, SCHEMA } from "./taskCard";
+import { USERNAME_PATTERN } from "./types";
 import type {
   Bounty,
   BountySubmission,
-  BuyerSample,
+  CardClaim,
+  CardRequest,
+  CardRequestInput,
   DeletionReceipt,
-  EstimateRange,
-  ExtractedTask,
-  GitHubConnection,
-  GitHubInstallResult,
-  Listing,
-  SurrenderApi,
+  MyCard,
   PolicyAcceptance,
+  PublicCard,
+  PublicProfile,
   QuoteRequest,
-  Project,
-  TaskDifficulty,
+  PittariApi,
+  TaskCard,
   User,
 } from "./types";
 
-const STATE_KEY = "surrender_mock_state_v2";
-/** Where demo data was kept before the rename. */
-const OLD_STATE_KEY = "pittari_mock_state_v2";
+export const STATE_KEY = "pittari_mock_state_v3";
+/** The same demo data under the name this app had until 2026-12-15. It carries over once. */
+const RENAMED_STATE_KEY = "surrender_mock_state_v3";
+/** Demo data from before task definitions. None of it carries over. */
+const OLD_STATE_KEYS = ["surrender_mock_state_v2", "pittari_mock_state_v2"];
 
-// Made up for the demo. The real estimate is worked out on the server, which returns only the figure.
-export const USD_PER_MILLION_TOKENS = 150;
-export const SELLER_SHARE = 0.8;
-// The low end is conservative on purpose: a task may go for a fifth of its high price,
-// and only half of the tasks may sell at all.
-export const TASK_LOW = 0.2;
-export const SOLD_LOW = 0.5;
-
-/** In the mock, "GitHub" is a page of this app. The real API returns a github.com URL. */
-export const DEMO_GITHUB_PATH = "/github/demo";
-const DEMO_INSTALLATION_PREFIX = "demo";
+/** Whether saved demo data holds at least one account. Data without one is safe to replace. */
+function hasAccounts(raw: string | null): boolean {
+  if (raw === null) return false;
+  try {
+    return (
+      Object.keys((JSON.parse(raw) as Partial<MockState>).users ?? {}).length >
+      0
+    );
+  } catch {
+    return false;
+  }
+}
 
 const DEMO_GOOGLE_CODE = "demo";
 export const DEMO_GOOGLE_EMAIL = "demo@example.com";
 
-/** What a listing saved by an earlier version of the demo may still carry. */
-interface SavedBefore {
-  policiesAccepted?: PolicyAcceptance | null;
-  tutorialCompletedAt?: string | null;
-  allowBuyerSamples?: boolean;
-  repos?: Record<string, unknown>[];
-  estimatedValueUsd?: number;
-  /** One GitHub account, or none, when a listing could only have one. */
-  github?: GitHubConnection | GitHubConnection[] | null;
-}
+const CLAIM_TOKEN = /^ccl_[A-Za-z0-9_-]{6,64}$/;
+/** How long a claim link waits for an account. The server uses the same 7 days. */
+export const CLAIM_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const EXPIRED_LINK = "This link has expired.";
 
-interface SavedTaskBefore {
-  originalRepoName?: string;
-  estimatedValueUsd?: number;
+type MockClaim = {
+  cards: TaskCard[];
+  ownerId: string | null;
+  /** When the CLI made the link. Missing on one saved before links expired, which counts as just made. */
+  createdAt?: string;
+};
+/** Past its 7 days. A used link has expired too, but the account that used it may send its claim again. */
+const ranOut = (claim: MockClaim) =>
+  !!claim.createdAt && Date.now() - Date.parse(claim.createdAt) >= CLAIM_TTL_MS;
+
+/** Wipes the demo data this browser holds: accounts, task definitions and claim links. */
+export function resetMockState(): void {
+  for (const key of [STATE_KEY, RENAMED_STATE_KEY])
+    localStorage.removeItem(key);
+  sessionStorage.removeItem("pittari_after_sign_in");
 }
 
 interface MockState {
   /** `password` is null for an account that signs in with Google. */
   users: Record<string, { user: User; password: string | null }>;
   currentUserId: string | null;
-  listings: Record<string, Listing>;
-  /** User id -> what the local GitHub server gave this browser to ask about their GitHub accounts again. */
-  githubAccounts?: Record<string, KeptGitHub>;
-  /** What was kept before, for each listing: one value, or one for each installation. */
-  githubConnections?: Record<string, string | Record<string, string>>;
-  /** User id -> bounty id -> the task they submitted. */
-  bountySubmissions?: Record<string, Record<string, BountySubmission>>;
-  /** User id -> what they told surrender.AI about their data. It stays in this browser. */
-  quoteRequests?: Record<string, QuoteRequest>;
+  /** Claim token -> the cards the CLI uploaded, and the account that took them. */
+  claims: Record<string, MockClaim>;
+  /** Card id -> a card on someone's profile. */
+  cards: Record<
+    string,
+    { card: TaskCard; ownerId: string; uploadedAt: string }
+  >;
+  /** Card id -> the purchase requests sent for it. */
+  requests: Record<string, CardRequest[]>;
+  /** User id -> bounty id -> the card they submitted. */
+  bountySubmissions: Record<string, Record<string, BountySubmission>>;
+  /** User id -> what they told Pittari about their data. It stays in this browser. */
+  quoteRequests: Record<string, QuoteRequest>;
 }
 
-interface LocalGitHubAccounts {
-  connections: LocalGitHubConnection[];
-  authorization: string;
-}
+const randomId = (prefix: string) =>
+  `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
 
-/** Belongs to the seller rather than to an upload, so a new upload starts with their repos connected. */
-interface KeptGitHub {
-  /** Finds every account of theirs that has the app. Null until they come back from GitHub once. */
-  authorization: string | null;
-  /** Installation id -> the value that asks about that account. */
-  connections: Record<string, string>;
-}
-
-/** One account, as the local GitHub server (`server/`) describes it once the real GitHub has confirmed it. */
-interface LocalGitHubConnection {
-  installationId: string;
-  accountLogin: string;
-  /** `github.com/owner/name`, lower case, for every repo the seller picked. */
-  repositories: string[];
-  connection: string;
-}
-
-class LocalGitHubError extends Error {
-  readonly status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
-
-function project(
-  id: string,
-  name: string,
-  remote: string | null,
-  sessionCount: number,
-  tokenCount: number,
-): Project {
-  return {
-    id,
-    name,
-    remote,
-    onGitHub: remote?.startsWith("github.com/") ?? false,
-    sessionCount,
-    tokenCount,
-    connected: false,
-  };
-}
-
-function defaultMockProjects(): Project[] {
-  return [
-    project(
-      "a91f40c7e8d21b93",
-      "personal-dev/raft-kv-engine",
-      "github.com/personal-dev/raft-kv-engine",
-      19,
-      11_400_000,
-    ),
-    project(
-      "4b88e12d0f3a91c2",
-      "personal-dev/stream-eval-harness",
-      "github.com/personal-dev/stream-eval-harness",
-      14,
-      6_200_000,
-    ),
-    project(
-      "c309da115f7e22b0",
-      "personal-dev/canvas-diff-workbench",
-      "github.com/personal-dev/canvas-diff-workbench",
-      9,
-      3_400_000,
-    ),
-    project(
-      "f810bc44a01e77d9",
-      "payments/internal-ledger-svc",
-      "git.acmecorp.example/payments/internal-ledger-svc",
-      12,
-      5_600_000,
-    ),
-    project("p_5c1e09ab", "weekend-scripts", null, 4, 700_000),
-  ];
-}
-
-const PROCESSING_STAGES = [
-  { key: "ingest", label: "Checking uploads" },
-  { key: "scrub", label: "Redacting secrets and personal details" },
-  { key: "extract", label: "Building tasks" },
-  { key: "verify", label: "Writing tests" },
-  { key: "samples", label: "Preparing buyer samples" },
-];
-
-/** To the nearest $5, with the low end always rounded down. */
-function range(low: number, high: number): EstimateRange {
-  return {
-    lowUsd: Math.floor(low / 5) * 5,
-    highUsd: Math.round(high / 5) * 5,
-  };
-}
-
-const atFlatRate = (tokens: number) =>
-  (tokens * USD_PER_MILLION_TOKENS) / 1_000_000;
-
-/** What one task may sell for. */
-function taskEstimate(tokens: number): EstimateRange {
-  const high = atFlatRate(tokens);
-  return range(high * TASK_LOW, high);
-}
-
-/**
- * The listing's estimate covers the sessions in connected projects. Before any repo is
- * connected it covers every project that could be: the "if you connect these" figure.
- */
-export function withEstimate(listing: Listing): Listing {
-  const connected = listing.projects.filter((p) => p.connected);
-  const pool =
-    connected.length > 0
-      ? connected
-      : listing.projects.filter((p) => p.onGitHub);
-  listing.tokenCount = pool.reduce((sum, p) => sum + p.tokenCount, 0);
-  // Pay follows tasks: once they are built the estimate comes from them, and is nothing
-  // when none were built. Before that it is the quote. Both are after surrender.AI's cut.
-  if (listing.status === "ready") {
-    const { lowUsd, highUsd } = addRanges(listing.tasks.map((t) => t.estimate));
-    listing.estimate = range(
-      SELLER_SHARE * SOLD_LOW * lowUsd,
-      SELLER_SHARE * highUsd,
-    );
-  } else {
-    const high = SELLER_SHARE * atFlatRate(listing.tokenCount);
-    listing.estimate = range(high * TASK_LOW * SOLD_LOW, high);
-  }
-  return listing;
-}
-
-/** The GitHub account a project's repo belongs to, lower case. Null for a project with no GitHub repo. */
-export function githubOwner(p: Project): string | null {
-  return p.onGitHub && p.remote ? p.remote.toLowerCase().split("/")[1] : null;
-}
-
-/**
- * Connect one GitHub account: exactly the repos of that account that `isPicked` accepts.
- * Repos of other accounts are left as they are.
- */
-function connectAccount(
-  listing: Listing,
-  account: GitHubConnection,
-  isPicked: (p: Project) => boolean,
-): void {
-  const login = account.accountLogin.toLowerCase();
-  // The same installation under an old name, or the app installed again on the same account.
-  const replaced = listing.github.filter(
-    (g) =>
-      g.installationId === account.installationId ||
-      g.accountLogin.toLowerCase() === login,
-  );
-  disconnectAccounts(listing, replaced);
-  listing.github.push(account);
-  for (const p of listing.projects)
-    if (githubOwner(p) === login) p.connected = isPicked(p);
-}
-
-function disconnectAccounts(listing: Listing, gone: GitHubConnection[]): void {
-  const logins = new Set(gone.map((g) => g.accountLogin.toLowerCase()));
-  for (const p of listing.projects)
-    if (logins.has(githubOwner(p) ?? "")) p.connected = false;
-  listing.github = listing.github.filter((g) => !gone.includes(g));
-}
-
-/** The mock's stand-in for a GitHub installation id carries the selection itself. */
-export function demoInstallationId(projectIds: string[]): string {
-  return [DEMO_INSTALLATION_PREFIX, ...projectIds].join(".");
-}
-
-function generateTasksAndSamples(listing: Listing): {
-  tasks: ExtractedTask[];
-  samples: BuyerSample[];
-} {
-  const sources = listing.projects.filter((p) => p.connected);
-
-  const aliasNames = [
-    "service-alpha",
-    "engine-beta",
-    "workbench-gamma",
-    "runtime-delta",
-  ];
-  const templates = [
-    {
-      title: "Resolve split-brain log truncation during leader failover",
-      difficulty: "frontier" as TaskDifficulty,
-      problemStatement:
-        "Under network partition followed by rapid leader re-election, uncommitted entries appended by a stale term are occasionally persisted past the commit index after snapshot compaction. Implement strict term-boundary validation in the replication log without regressing write throughput or dropping in-flight quorum acknowledgments.",
-      rubric: [
-        "Must preserve append-only WAL invariant rather than rewriting persisted segments in place.",
-        "Must NOT bypass quorum fencing checks during snapshot installation (caught in human steering turn #3).",
-        "All linearizability and partition-recovery integration tests pass without flakiness across 50 seeds.",
-        "Zero new external dependencies added; reuses existing term-epoch metadata struct.",
-      ],
-      languages: ["Rust"],
-      verifier: "cargo test --test failover_linearizability",
-      files: [
-        { path: "src/replication/log.rs", linesAdded: 78, linesRemoved: 31 },
-        {
-          path: "src/replication/snapshot.rs",
-          linesAdded: 41,
-          linesRemoved: 14,
-        },
-        { path: "src/raft/term.rs", linesAdded: 22, linesRemoved: 6 },
-        { path: "src/raft/election.rs", linesAdded: 12, linesRemoved: 9 },
-        { path: "src/storage/wal.rs", linesAdded: 9, linesRemoved: 4 },
-        { path: "tests/sim.rs", linesAdded: 18, linesRemoved: 2 },
-        {
-          path: "tests/failover_linearizability.rs",
-          linesAdded: 34,
-          linesRemoved: 2,
-        },
-      ],
-      tokens: 2_800_000,
-      badAttempt:
-        "Proposed truncating the entire WAL buffer on any term mismatch and mocking the Raft transport in tests.",
-      humanCorrection:
-        "No, don't mock the transport layer and never truncate committed indexes. Compare prev_log_term against the snapshot watermark first and reuse PartitionNet in tests/sim.rs.",
-    },
-    {
-      title:
-        "Fix memory leak & backpressure stall in async streaming evaluator",
-      difficulty: "hard" as TaskDifficulty,
-      problemStatement:
-        "Long-running streaming evaluation jobs gradually exhaust worker memory when downstream sinks slow down. Bounded queue handoff currently drops cancellation signals, leaving orphaned coroutine tasks alive after client disconnects.",
-      rubric: [
-        "Enforces bounded queue high-water marks with clean async backpressure propagation.",
-        "Cancels upstream producer tasks deterministically within 250ms of sink disconnect.",
-        "Does not swallow structured timeout telemetry emitted by existing observability hooks.",
-        "Regression benchmark confirms steady-state RSS below 180MB over 10k streamed items.",
-      ],
-      languages: ["Python"],
-      verifier: "pytest tests/test_backpressure.py -v",
-      files: [
-        { path: "src/evaluator/stream.py", linesAdded: 52, linesRemoved: 24 },
-        { path: "src/evaluator/queue.py", linesAdded: 31, linesRemoved: 15 },
-        {
-          path: "src/evaluator/middleware/metrics.py",
-          linesAdded: 14,
-          linesRemoved: 6,
-        },
-        { path: "tests/test_backpressure.py", linesAdded: 41, linesRemoved: 5 },
-        {
-          path: "benchmarks/rss_steady_state.py",
-          linesAdded: 8,
-          linesRemoved: 2,
-        },
-      ],
-      tokens: 2_100_000,
-      badAttempt:
-        "Replaced asyncio.Queue with an unbounded deque and added a bare try/except pass around CancelledError.",
-      humanCorrection:
-        "Actually, catching CancelledError without re-raising hides shutdown hangs. Keep bounded maxsize=64 and wire TaskGroup cancellation through the existing MetricsMiddleware.",
-    },
-    {
-      title: "Eliminate cursor desync in virtualized multi-pane diff renderer",
-      difficulty: "hard" as TaskDifficulty,
-      problemStatement:
-        "When folding large unchanged hunks above the viewport, line-anchor scroll restoration drifts by 2–4 rows and keyboard hunk navigation skips collapsed regions on high-DPI displays.",
-      rubric: [
-        "Maintains stable visual anchor offset across fold/unfold transitions using logical line indices.",
-        "Avoids full DOM layout thrashing on every scroll tick (keeps frame time under 8ms).",
-        "Preserves accessibility focus order and Shift+J/K keyboard shortcuts.",
-      ],
-      languages: ["TypeScript", "CSS"],
-      verifier: "npx vitest run src/diff/virtualizer.test.ts",
-      files: [
-        { path: "src/diff/virtualizer.ts", linesAdded: 48, linesRemoved: 22 },
-        { path: "src/diff/fenwick.ts", linesAdded: 19, linesRemoved: 4 },
-        { path: "src/diff/DiffPane.tsx", linesAdded: 13, linesRemoved: 9 },
-        { path: "src/diff/pane.css", linesAdded: 4, linesRemoved: 2 },
-        {
-          path: "src/diff/virtualizer.test.ts",
-          linesAdded: 35,
-          linesRemoved: 4,
-        },
-      ],
-      tokens: 1_600_000,
-      badAttempt:
-        "Triggered window.scrollTo inside a React useEffect after measuring every row via getBoundingClientRect.",
-      humanCorrection:
-        "That causes visible layout jitter on 10k-line diffs. Compute cumulative prefix heights in the existing Fenwick tree index instead of querying DOM rects.",
-    },
-    {
-      title:
-        "Harden idempotent retry state machine against duplicate webhook replays",
-      difficulty: "medium" as TaskDifficulty,
-      problemStatement:
-        "Concurrent delivery of identical webhook events within the same millisecond window bypasses the read-then-insert idempotency guard, triggering duplicate downstream job scheduling.",
-      rubric: [
-        "Uses atomic upsert / unique constraint conflict handling instead of check-then-act.",
-        "Returns deterministic 200 replay payloads for duplicate keys while preserving original audit timestamps.",
-        "Concurrency test spawns 20 parallel deliveries and asserts exactly one job enqueued.",
-      ],
-      languages: ["Python", "SQL"],
-      verifier: "pytest tests/test_idempotency.py -k concurrent",
-      files: [
-        { path: "src/webhooks/handler.py", linesAdded: 29, linesRemoved: 19 },
-        {
-          path: "migrations/0042_idempotency_keys_unique.sql",
-          linesAdded: 11,
-          linesRemoved: 0,
-        },
-        { path: "tests/test_idempotency.py", linesAdded: 44, linesRemoved: 8 },
-      ],
-      tokens: 1_300_000,
-      badAttempt:
-        "Added an in-memory Python set to deduplicate event IDs before hitting storage.",
-      humanCorrection:
-        "An in-memory set breaks across multiple worker replicas. Use an atomic INSERT ... ON CONFLICT DO NOTHING on the idempotency_keys table.",
-    },
-    {
-      title:
-        "Implement deterministic incremental cache invalidation for graph builds",
-      difficulty: "frontier" as TaskDifficulty,
-      problemStatement:
-        "Transitive header/schema edits fail to invalidate leaf build targets when symlinked workspace paths are referenced via relative imports, causing stale test binaries to pass falsely.",
-      rubric: [
-        "Canonicalizes dependency graph edges before computing Merkle content hashes.",
-        "Detects cyclic symlinks gracefully with actionable diagnostics instead of infinite recursion.",
-        "Incremental rebuild time stays within 5% of baseline on clean cache hits.",
-      ],
-      languages: ["Rust", "Python"],
-      verifier: "cargo test --workspace",
-      files: [
-        { path: "crates/graph/src/edges.rs", linesAdded: 57, linesRemoved: 23 },
-        { path: "crates/graph/src/hash.rs", linesAdded: 38, linesRemoved: 17 },
-        {
-          path: "crates/graph/src/symlink.rs",
-          linesAdded: 44,
-          linesRemoved: 0,
-        },
-        {
-          path: "crates/cli/src/diagnostics.rs",
-          linesAdded: 12,
-          linesRemoved: 6,
-        },
-        {
-          path: "crates/graph/tests/invalidation.rs",
-          linesAdded: 21,
-          linesRemoved: 9,
-        },
-        { path: "tests/test_cache_graph.py", linesAdded: 20, linesRemoved: 4 },
-      ],
-      tokens: 2_600_000,
-      badAttempt:
-        "Cleared the entire build cache directory whenever any timestamp changed.",
-      humanCorrection:
-        "Don't nuke the whole cache. That kills incremental perf. Canonicalize paths at graph insertion and hash realpath + file digest.",
-    },
-  ];
-
-  const tasks: ExtractedTask[] = [];
-  const samples: BuyerSample[] = [];
-
-  templates.forEach((tpl, idx) => {
-    const source = sources[idx % sources.length];
-    const repoAlias = aliasNames[idx % aliasNames.length];
-    const taskId = `tsk_${listing.id.slice(-4)}_${idx + 1}`;
-    const repoName = source?.name ?? "personal-project";
-
-    tasks.push({
-      id: taskId,
-      repoAlias,
-      projectId: source?.id ?? "",
-      title: tpl.title,
-      difficulty: tpl.difficulty,
-      languages: tpl.languages,
-      sourceAgent: listing.agents[0] ?? "claude-code",
-      humanGuidanceTurns: 2 + (idx % 3),
-      problemStatement: tpl.problemStatement,
-      humanGuidanceRubric: tpl.rubric,
-      filesChanged: tpl.files,
-      tokenCount: tpl.tokens,
-      estimate: taskEstimate(tpl.tokens),
-      listed: false,
-    });
-
-    // Buyers only ever see a few redacted excerpts, never whole tasks.
-    if (idx < 3) {
-      samples.push({
-        id: `smp_${taskId}`,
-        taskId,
-        title: tpl.title,
-        difficulty: tpl.difficulty,
-        language: tpl.languages[0],
-        anonymizedRepoAlias: repoAlias,
-        partialTrajectoryExcerpt: [
-          {
-            role: "user",
-            excerpt: `In /workspace/${repoAlias}, ${tpl.title.toLowerCase()} without breaking existing contracts.`,
-          },
-          { role: "assistant", excerpt: tpl.badAttempt },
-          { role: "human_correction", excerpt: tpl.humanCorrection },
-          { role: "tool", excerpt: `$ ${tpl.verifier}  →  passed` },
-        ],
-        redactionsApplied: [
-          {
-            category: "repo_name",
-            beforePreview: repoName,
-            afterPreview: repoAlias,
-          },
-          {
-            category: "path",
-            beforePreview: `/Users/dev/code/${repoName}/src/...`,
-            afterPreview: `/workspace/${repoAlias}/src/...`,
-          },
-          {
-            category: "email",
-            beforePreview: "author@personal-domain.dev",
-            afterPreview: "[REDACTED_EMAIL]",
-          },
-          {
-            category: "secret",
-            beforePreview: "API_TOKEN=sk-ant-api03-9xK2...",
-            afterPreview: "API_TOKEN=[REDACTED_SECRET]",
-          },
-        ],
-      });
+/** Hex characters that are always the same for the same seed. */
+function hexFrom(seed: string, length: number): string {
+  let out = "";
+  let hash = 2166136261;
+  for (let round = 0; out.length < length; round++) {
+    for (const char of `${seed}:${round}`) {
+      hash ^= char.charCodeAt(0);
+      hash = Math.imul(hash, 16777619);
     }
-  });
-
-  return { tasks, samples };
-}
-
-/** Read the counts `surrender upload --local-preview` put in the link. */
-function decodeBundleSummary(encoded: string): Partial<Listing> | null {
-  try {
-    const pad =
-      encoded.length % 4 === 0 ? "" : "=".repeat(4 - (encoded.length % 4));
-    return readBundleSummary(
-      JSON.parse(atob(encoded.replace(/-/g, "+").replace(/_/g, "/") + pad)),
-    );
-  } catch {
-    return null;
+    out += (hash >>> 0).toString(16).padStart(8, "0");
   }
+  return out.slice(0, length);
 }
 
-/** A project as the CLI sends it, or as older versions of the CLI and the demo kept it. */
-function readProject(raw: Record<string, unknown>): Project {
+/** The demo cards under ids of their own, so two demo links never hold the same card. */
+function demoCardsFor(claimToken: string): TaskCard[] {
+  return DEMO_CARDS.map((card) => ({
+    ...card,
+    id: `tc_${hexFrom(claimToken + card.id, 24)}`,
+    fingerprint: hexFrom(claimToken + card.fingerprint, 64),
+  }));
+}
+
+const BAD_LINK = "This link doesn't work.";
+const USERNAME_TAKEN = "That username is taken.";
+
+/** Score names from before they were renamed, and what each is called now. */
+const OLD_SCORES = {
+  frontier: "frontierScore",
+  oneShot: "firstTry",
+  bugFree: "correctness",
+  independence: "autonomy",
+  recovery: "errorRecovery",
+  scope: "size",
+} as const;
+
+/**
+ * A task definition saved in this browser before the format changed, in today's format. Scores
+ * from before the rubric are read as the closest new ones: how often the model fell short is its
+ * difficulty, and the time the session took is its hours.
+ */
+function upgraded(card: TaskCard): TaskCard {
+  if (card.schema === SCHEMA && "verifiability" in card.scores) return card;
+  // What the CLI's rules give when no reviewer answered: nothing shows tests, and completion and a
+  // commit count toward completeness.
+  const ruled = {
+    verifiability: 0,
+    completeness: Math.round(
+      (100 *
+        ((card.task.completed ? 5 : 0) + (card.work.commits > 0 ? 1 : 0))) /
+        8,
+    ),
+  };
+  const { checks: _dropped, ...rest } = card as TaskCard & { checks?: unknown };
+  if (card.schema === SCHEMA)
+    return { ...rest, scores: { ...card.scores, ...ruled } };
+  const sent = card.scores as unknown as Record<string, number>;
+  const old = Object.fromEntries(
+    Object.entries(OLD_SCORES).map(([was, now]) => [
+      now,
+      sent[now] ?? sent[was],
+    ]),
+  ) as Record<(typeof OLD_SCORES)[keyof typeof OLD_SCORES], number>;
+  const fellShort = (old.firstTry + old.correctness + old.autonomy) / 3;
   return {
-    id: String(raw.id ?? raw.repoFingerprint ?? ""),
-    name: String(raw.name ?? raw.displayName ?? "project"),
-    remote: ((raw.remote ?? raw.normalizedRemote) as string | null) ?? null,
-    onGitHub: Boolean(raw.onGitHub),
-    sessionCount: Number(raw.sessionCount ?? 0),
-    tokenCount: Number(raw.tokenCount ?? 0),
-    connected: Boolean(raw.connected),
+    ...rest,
+    schema: SCHEMA,
+    task: {
+      ...card.task,
+      acceptanceCriteria: card.task.acceptanceCriteria ?? [],
+    },
+    scores: {
+      frontierScore: old.frontierScore,
+      difficulty: Math.round(100 - fellShort),
+      specClarity: old.autonomy,
+      ...ruled,
+      hours: Math.round((card.work.minutes / 60) * 10) / 10,
+    },
+    rubric: { version: "before-rubric", answers: {} },
   };
 }
 
-/** The summary `surrender upload --local-preview` makes: counts and project names, never session text. */
-function readBundleSummary(
-  raw: Record<string, unknown>,
-): Partial<Listing> | null {
+/** Demo data saved before usernames and before the format changed still opens. */
+function upgradeState(state: MockState): MockState {
+  for (const entry of Object.values(state.users)) {
+    entry.user.username ??= null;
+    delete (
+      entry.user.policiesAccepted as { ownershipAttestation?: boolean } | null
+    )?.ownershipAttestation;
+  }
+  for (const claim of Object.values(state.claims))
+    claim.cards = claim.cards.map(upgraded);
+  for (const stored of Object.values(state.cards))
+    stored.card = upgraded(stored.card);
+  return state;
+}
+
+/**
+ * What public pages call an account. One with no username yet keeps the name it signed up
+ * with, or the first part of its email if it never gave one: what the server does too.
+ */
+const shownAs = (user: User) =>
+  user.username ?? (user as { name?: string }).name ?? user.email.split("@")[0];
+
+/** The cards in a `#cards=` fragment: base64url of `{ "cards": [...] }`, without padding. */
+function cardsFromFragment(encoded: string): TaskCard[] {
   try {
-    const rows = raw.projects ?? raw.repos;
-    const projects = Array.isArray(rows)
-      ? (rows as Record<string, unknown>[]).map(readProject)
-      : [];
-    return {
-      id: String(raw.listingId ?? `lst_${Date.now().toString(36)}`),
-      sessionCount: Number(raw.sessionCount ?? 0),
-      agents: Array.isArray(raw.agents) ? (raw.agents as string[]) : [],
-      projects,
-    };
+    const bytes = Uint8Array.from(
+      atob(encoded.replace(/-/g, "+").replace(/_/g, "/")),
+      (char) => char.charCodeAt(0),
+    );
+    return readTaskCards(JSON.parse(new TextDecoder().decode(bytes)));
   } catch {
-    return null;
+    throw new Error(BAD_LINK);
   }
 }
 
-export class MockBackend implements SurrenderApi {
-  private readonly githubApiUrl: string | null;
+const newestFirst = <T extends { at: string; card: TaskCard }>(rows: T[]) =>
+  rows.sort(
+    (a, b) =>
+      b.at.localeCompare(a.at) ||
+      b.card.createdAt.localeCompare(a.card.createdAt),
+  );
+
+export class MockBackend implements PittariApi {
   private readonly previewUrl: string | null;
 
-  /**
-   * `githubApiUrl` points at the local GitHub server (`make dev-github`). With it, repos are chosen
-   * on the real GitHub. Without it, a page of this app stands in for GitHub.
-   * `previewUrl` is where the dev server keeps what `surrender upload --local-preview` handed over.
-   */
-  constructor(githubApiUrl?: string, previewUrl?: string) {
-    this.githubApiUrl = githubApiUrl ? githubApiUrl.replace(/\/+$/, "") : null;
+  /** `previewUrl` is where the dev server keeps what `pittari continue --local-preview` handed over. */
+  constructor(previewUrl?: string) {
     this.previewUrl = previewUrl ?? null;
   }
 
-  /** What the CLI left with the dev server for this claim, if anything. */
-  private async handedOver(
-    claimToken: string,
-  ): Promise<Partial<Listing> | null> {
-    if (!this.previewUrl) return null;
-    try {
-      const res = await fetch(
-        `${this.previewUrl}/${encodeURIComponent(claimToken)}`,
-      );
-      return res.ok ? readBundleSummary(await res.json()) : null;
-    } catch {
-      return null;
-    }
-  }
-
-  private async askGitHub<T>(path: string, body: unknown): Promise<T> {
-    let res: Response;
-    try {
-      res = await fetch(`${this.githubApiUrl}${path}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
-    } catch {
-      throw new LocalGitHubError(
-        "Can't reach surrender.AI's local server. Run `make dev-github`.",
-        0,
-      );
-    }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new LocalGitHubError(
-        data.error ??
-          "GitHub didn't confirm the connection. Choose repos again.",
-        res.status,
-      );
-    }
-    return data;
-  }
-
-  /** What was kept for the signed-in account, to change in place. */
-  private keptGitHub(state: MockState): KeptGitHub {
-    state.githubAccounts ??= {};
-    return (state.githubAccounts[this.me(state).id] ??= {
-      authorization: null,
-      connections: {},
-    });
-  }
-
-  /**
-   * Mark connected exactly the repos picked in one GitHub account, matched by remote. An account
-   * with none of this upload's repos has nothing to add to it.
-   */
-  private applyGitHub(
-    state: MockState,
-    listing: Listing,
-    found: LocalGitHubConnection,
-  ): void {
-    const { installationId, accountLogin } = found;
-    this.keptGitHub(state).connections[installationId] = found.connection;
-    const login = accountLogin.toLowerCase();
-    if (!listing.projects.some((p) => githubOwner(p) === login)) return;
-    const picked = new Set(found.repositories);
-    connectAccount(listing, { installationId, accountLogin }, (p) =>
-      picked.has(p.remote?.toLowerCase() ?? ""),
-    );
-    withEstimate(listing);
-  }
-
-  /** The app was removed from an account, so none of the seller's uploads can use its repos. */
-  private dropGitHub(state: MockState, installationId: string): void {
-    delete this.keptGitHub(state).connections[installationId];
-    for (const listing of Object.values(state.listings)) {
-      if (listing.ownerId !== state.currentUserId) continue;
-      const gone = listing.github.filter(
-        (g) => g.installationId === installationId,
-      );
-      if (gone.length === 0) continue;
-      disconnectAccounts(listing, gone);
-      withEstimate(listing);
-    }
-  }
-
-  /**
-   * The listing, with the repos the seller has picked on GitHub by now marked connected: from any
-   * account that has the app, whether it was connected here, for another upload, or on GitHub alone.
-   */
-  private async syncGitHub(listingId: string): Promise<Listing> {
-    const before = this.loadState();
-    const kept = before.currentUserId
-      ? before.githubAccounts?.[before.currentUserId]
-      : undefined;
-    if (!this.githubApiUrl || !kept) return this.owned(before, listingId);
-
-    // A refusal means what was kept no longer works. Anything else, like the server being down, says nothing.
-    const refused = (err: unknown) =>
-      err instanceof LocalGitHubError &&
-      (err.status === 404 || err.status === 401);
-
-    let authorization = kept.authorization;
-    const found: LocalGitHubConnection[] = [];
-    const gone: string[] = [];
-    if (authorization) {
-      try {
-        const all = await this.askGitHub<LocalGitHubAccounts>(
-          "/v1/github/accounts",
-          { authorization },
-        );
-        authorization = all.authorization;
-        found.push(...all.connections);
-      } catch (err) {
-        if (refused(err)) authorization = null;
-      }
-    }
-    // Accounts that approval doesn't reach, such as those of a second GitHub user.
-    const others = Object.entries(kept.connections).filter(
-      ([id]) => !found.some((f) => f.installationId === id),
-    );
-    await Promise.all(
-      others.map(async ([installationId, connection]) => {
-        try {
-          found.push(
-            await this.askGitHub<LocalGitHubConnection>(
-              "/v1/github/installations/refresh",
-              { connection },
-            ),
-          );
-        } catch (err) {
-          if (refused(err)) gone.push(installationId);
-        }
-      }),
-    );
-
-    // Read again: something else may have been saved while GitHub was answering.
-    const state = this.loadState();
-    const listing = this.owned(state, listingId);
-    const now = this.keptGitHub(state);
-    if (now.authorization === kept.authorization)
-      now.authorization = authorization;
-    for (const id of gone) this.dropGitHub(state, id);
-    for (const account of found) this.applyGitHub(state, listing, account);
-    this.saveState(state);
-    return listing;
-  }
-
   private loadState(): MockState {
+    for (const key of OLD_STATE_KEYS) localStorage.removeItem(key);
+    const renamed = localStorage.getItem(RENAMED_STATE_KEY);
+    if (renamed !== null) {
+      if (!hasAccounts(localStorage.getItem(STATE_KEY)))
+        localStorage.setItem(STATE_KEY, renamed);
+      localStorage.removeItem(RENAMED_STATE_KEY);
+    }
     try {
-      const old = localStorage.getItem(OLD_STATE_KEY);
-      if (old) {
-        localStorage.setItem(STATE_KEY, old);
-        localStorage.removeItem(OLD_STATE_KEY);
-      }
       const raw = localStorage.getItem(STATE_KEY);
-      if (raw) {
-        const state = JSON.parse(raw) as MockState;
-        // Saved demo data can predate a change to what a task holds, or to how the
-        // estimate is worked out.
-        for (const { user } of Object.values(state.users)) {
-          user.policiesAccepted ??= null;
-          user.tutorialCompletedAt ??= null;
-          user.quoteRequestedAt ??= null;
-        }
-        for (const listing of Object.values(state.listings)) {
-          const old = listing as Listing & SavedBefore;
-          // Agreements and the tutorial used to be kept on each upload.
-          const owner = old.ownerId ? state.users[old.ownerId]?.user : null;
-          if (owner) {
-            owner.policiesAccepted ??= old.policiesAccepted ?? null;
-            owner.tutorialCompletedAt ??= old.tutorialCompletedAt ?? null;
-          }
-          if (/^pending_/.test(old.status)) old.status = "pending_repos";
-          // Uploads used to keep repos only, with no row for sessions run in a plain folder.
-          if (!old.projects) {
-            old.projects = (old.repos ?? []).map(readProject);
-            const rest =
-              old.sessionCount -
-              old.projects.reduce((sum, p) => sum + p.sessionCount, 0);
-            if (rest > 0)
-              old.projects.push(
-                project(
-                  "p_other",
-                  "Older sessions without a repo",
-                  null,
-                  rest,
-                  0,
-                ),
-              );
-          }
-          if (old.tasks.some((t) => !t.languages || !t.filesChanged)) {
-            const rebuilt = generateTasksAndSamples(old);
-            for (const task of rebuilt.tasks)
-              delete (task as Partial<ExtractedTask>).listed;
-            old.tasks = rebuilt.tasks;
-            old.buyerSamples = rebuilt.samples;
-          }
-          // One switch used to list every task at once.
-          for (const task of old.tasks as Array<
-            ExtractedTask & SavedTaskBefore
-          >) {
-            task.listed ??= old.allowBuyerSamples ?? false;
-            task.projectId ??=
-              old.projects.find((p) => p.name === task.originalRepoName)?.id ??
-              "";
-            // An estimate used to be one figure.
-            task.estimate ??= taskEstimate(task.tokenCount);
-            delete task.originalRepoName;
-            delete task.estimatedValueUsd;
-          }
-          // A listing used to have one GitHub account at most.
-          if (!Array.isArray(old.github))
-            listing.github = old.github ? [old.github] : [];
-          // What was kept about them belonged to the listing.
-          const kept = state.githubConnections?.[listing.id];
-          if (kept && old.ownerId) {
-            state.githubAccounts ??= {};
-            const mine = (state.githubAccounts[old.ownerId] ??= {
-              authorization: null,
-              connections: {},
-            });
-            for (const { installationId: id } of listing.github) {
-              const value = typeof kept === "string" ? kept : kept[id];
-              if (value) mine.connections[id] ??= value;
-            }
-          }
-          delete old.policiesAccepted;
-          delete old.tutorialCompletedAt;
-          delete old.allowBuyerSamples;
-          delete old.repos;
-          delete old.estimatedValueUsd;
-          withEstimate(old);
-        }
-        delete state.githubConnections;
-        return state;
-      }
+      if (raw) return upgradeState(JSON.parse(raw) as MockState);
     } catch {
       // fall through
     }
-    return { users: {}, currentUserId: null, listings: {} };
+    return {
+      users: {},
+      currentUserId: null,
+      claims: {},
+      cards: {},
+      requests: {},
+      bountySubmissions: {},
+      quoteRequests: {},
+    };
   }
 
   private saveState(state: MockState): void {
     localStorage.setItem(STATE_KEY, JSON.stringify(state));
   }
 
-  private findListingByClaim(
-    state: MockState,
-    claimToken: string,
-  ): Listing | undefined {
-    return Object.values(state.listings).find(
-      (l) => l.claimToken === claimToken,
-    );
+  /** The signed-in account's own record, to change in place. */
+  private me(state: MockState): User {
+    const found = state.currentUserId && state.users[state.currentUserId];
+    if (!found) throw new Error("Sign in first.");
+    return found.user;
   }
 
-  /** A listing the signed-in user owns. Anyone else gets "not found". */
-  private owned(state: MockState, listingId: string): Listing {
-    const listing = state.listings[listingId];
-    if (
-      !listing ||
-      !state.currentUserId ||
-      listing.ownerId !== state.currentUserId
-    ) {
-      throw new Error("Listing not found.");
-    }
-    return listing;
-  }
-
-  private createListingForClaim(
-    claimToken: string,
-    summary: Partial<Listing> | null,
-  ): Listing {
-    const id =
-      summary?.id ??
-      `lst_${claimToken.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "demo01"}`;
-
-    return withEstimate({
-      id,
-      claimToken,
-      ownerId: null,
-      status: "unclaimed",
+  private newUser(username: string | null, email: string): User {
+    return {
+      id: randomId("usr"),
+      profileId: randomId("p"),
+      username,
+      email,
       createdAt: new Date().toISOString(),
-      sessionCount: summary?.sessionCount ?? 58,
-      agents: summary?.agents?.length
-        ? summary.agents
-        : ["claude-code", "cursor", "antigravity", "codex", "grok"],
-      projects: summary?.projects ?? defaultMockProjects(),
-      github: [],
-      tokenCount: 0,
-      estimate: { lowUsd: 0, highUsd: 0 },
-      processingStages: PROCESSING_STAGES.map((stage) => ({
-        ...stage,
-        status: "queued",
-      })),
-      processingEtaText: "",
-      tasks: [],
-      buyerSamples: [],
-    });
+      policiesAccepted: null,
+      tutorialCompletedAt: null,
+      quoteRequestedAt: null,
+    };
   }
 
   async getCurrentUser(): Promise<User | null> {
@@ -860,28 +272,51 @@ export class MockBackend implements SurrenderApi {
     return state.users[state.currentUserId]?.user ?? null;
   }
 
+  /** The username as it is kept, once it follows the rules and nobody else has it. */
+  private freeUsername(state: MockState, typed: string): string {
+    const username = typed.trim().toLowerCase();
+    if (!USERNAME_PATTERN.test(username))
+      throw new Error(
+        "Use 3 to 20 lowercase letters, numbers or hyphens for your username.",
+      );
+    if (Object.values(state.users).some((u) => u.user.username === username))
+      throw new Error(USERNAME_TAKEN);
+    return username;
+  }
+
+  async checkUsername(username: string): Promise<{ available: boolean }> {
+    try {
+      this.freeUsername(this.loadState(), username);
+      return { available: true };
+    } catch {
+      return { available: false };
+    }
+  }
+
+  async setUsername(username: string): Promise<User> {
+    const state = this.loadState();
+    const user = this.me(state);
+    if (user.username) throw new Error("This account already has a username.");
+    user.username = this.freeUsername(state, username);
+    this.saveState(state);
+    return user;
+  }
+
   async register(input: {
-    name: string;
+    username: string;
     email: string;
     password: string;
   }): Promise<User> {
     const state = this.loadState();
     const normalized = input.email.trim().toLowerCase();
+    const username = this.freeUsername(state, input.username);
     const existing = Object.values(state.users).find(
       (u) => u.user.email === normalized,
     );
     if (existing) {
       throw new Error("Try signing in with this email.");
     }
-    const user: User = {
-      id: `usr_${Math.random().toString(36).slice(2, 10)}`,
-      name: input.name.trim() || normalized.split("@")[0],
-      email: normalized,
-      createdAt: new Date().toISOString(),
-      policiesAccepted: null,
-      tutorialCompletedAt: null,
-      quoteRequestedAt: null,
-    };
+    const user = this.newUser(username, normalized);
     state.users[user.id] = { user, password: input.password };
     state.currentUserId = user.id;
     this.saveState(state);
@@ -928,15 +363,8 @@ export class MockBackend implements SurrenderApi {
       (u) => u.user.email === DEMO_GOOGLE_EMAIL,
     );
     if (!match) {
-      const user: User = {
-        id: `usr_${Math.random().toString(36).slice(2, 10)}`,
-        name: "Demo",
-        email: DEMO_GOOGLE_EMAIL,
-        createdAt: new Date().toISOString(),
-        policiesAccepted: null,
-        tutorialCompletedAt: null,
-        quoteRequestedAt: null,
-      };
+      // Google gives no username. The account picks one next.
+      const user = this.newUser(null, DEMO_GOOGLE_EMAIL);
       // No password: this account can only be reached through Google.
       match = state.users[user.id] = { user, password: null };
     }
@@ -945,66 +373,195 @@ export class MockBackend implements SurrenderApi {
     return match.user;
   }
 
-  async getClaimListing(
-    claimToken: string,
-    bundleSummary?: string | null,
-  ): Promise<Listing> {
-    const known = this.findListingByClaim(this.loadState(), claimToken);
-    if (known) return known;
-    // A short link carries no summary: the CLI left it with the dev server instead.
-    const summary = bundleSummary
-      ? decodeBundleSummary(bundleSummary)
-      : await this.handedOver(claimToken);
+  /**
+   * What the CLI does with `POST /v1/cards`: leaves 1 to 20 cards unclaimed and gets a link
+   * to claim them with. Not part of PittariApi, because the web app never uploads a card.
+   */
+  async uploadCards(body: unknown): Promise<{
+    claimToken: string;
+    claimUrl: string;
+    cardIds: string[];
+  }> {
+    const cards = readTaskCards(body);
     const state = this.loadState();
-    let listing = this.findListingByClaim(state, claimToken);
-    if (!listing) {
-      listing = this.createListingForClaim(claimToken, summary);
-      state.listings[listing.id] = listing;
-      this.saveState(state);
-    }
-    return listing;
-  }
-
-  async attachClaimToCurrentUser(claimToken: string): Promise<Listing> {
-    const state = this.loadState();
-    if (!state.currentUserId) throw new Error("Sign in first.");
-    const listing = this.findListingByClaim(state, claimToken);
-    if (!listing) throw new Error("Listing not found.");
-    if (listing.ownerId && listing.ownerId !== state.currentUserId) {
-      throw new Error("This upload already belongs to another account.");
-    }
-    listing.ownerId = state.currentUserId;
-    if (listing.status === "unclaimed") listing.status = "pending_repos";
+    const claimToken = randomId("ccl");
+    state.claims[claimToken] = {
+      cards,
+      ownerId: null,
+      createdAt: new Date().toISOString(),
+    };
     this.saveState(state);
-    return listing;
+    return {
+      claimToken,
+      claimUrl: `${window.location.origin}/claim/${claimToken}`,
+      cardIds: cards.map((card) => card.id),
+    };
   }
 
-  async getListing(listingId: string): Promise<Listing> {
+  /** The cards the CLI left with the dev server for this claim, or null when it left none. */
+  private async handedOver(claimToken: string): Promise<TaskCard[] | null> {
+    if (!this.previewUrl) return null;
+    let body: unknown;
+    try {
+      const res = await fetch(
+        `${this.previewUrl}/${encodeURIComponent(claimToken)}`,
+      );
+      if (!res.ok) return null;
+      body = await res.json();
+    } catch {
+      return null;
+    }
+    // Cards that break the rules are refused, not swapped for the demo's.
+    try {
+      return readTaskCards(body);
+    } catch {
+      throw new Error(BAD_LINK);
+    }
+  }
+
+  async getCardClaim(
+    claimToken: string,
+    cardsFragment?: string | null,
+  ): Promise<CardClaim | null> {
+    // A link works once, and for 7 days at most.
+    const view = (claim: MockClaim) =>
+      claim.ownerId !== null || ranOut(claim) ? null : { cards: claim.cards };
+    const known = this.loadState().claims[claimToken];
+    if (known) return view(known);
+    if (!CLAIM_TOKEN.test(claimToken)) throw new Error(BAD_LINK);
+
+    // `pittari continue --local-preview` leaves its cards with the dev server, or puts
+    // them in the link when no dev server took them. A link nobody uploaded gets the
+    // demo cards, so the whole flow can be tried with no CLI.
+    const cards = cardsFragment
+      ? cardsFromFragment(cardsFragment)
+      : ((await this.handedOver(claimToken)) ?? demoCardsFor(claimToken));
+    // Read again: something else may have been saved while the dev server answered.
     const state = this.loadState();
-    const listing = this.owned(state, listingId);
-    if (listing.status === "pending_repos" || listing.status === "ready")
-      return this.syncGitHub(listingId);
-    return listing;
+    const claim = (state.claims[claimToken] ??= {
+      cards,
+      ownerId: null,
+      createdAt: new Date().toISOString(),
+    });
+    this.saveState(state);
+    return view(claim);
   }
 
-  async listMyListings(): Promise<Listing[]> {
+  async attachCardClaim(claimToken: string): Promise<TaskCard[]> {
     const state = this.loadState();
-    if (!state.currentUserId) return [];
-    return Object.values(state.listings).filter(
-      (l) => l.ownerId === state.currentUserId,
-    );
+    const userId = this.me(state).id;
+    const claim = state.claims[claimToken];
+    if (!claim) throw new Error(BAD_LINK);
+    const taken = (ownerId: string | null | undefined) =>
+      !!ownerId && ownerId !== userId;
+    if (taken(claim.ownerId) || ranOut(claim)) throw new Error(EXPIRED_LINK);
+    // The same account sending this again changes nothing, so a card deleted since doesn't come back.
+    if (claim.ownerId)
+      return claim.cards.filter(
+        (card) => state.cards[card.id]?.ownerId === userId,
+      );
+    if (claim.cards.some((card) => taken(state.cards[card.id]?.ownerId)))
+      throw new Error("These task definitions are already on another profile.");
+
+    claim.ownerId = userId;
+    const uploadedAt = new Date().toISOString();
+    // A card this account already has is replaced, and keeps its requests.
+    for (const card of claim.cards)
+      state.cards[card.id] = { card, ownerId: userId, uploadedAt };
+    this.saveState(state);
+    return claim.cards;
   }
 
-  /** The signed-in account's own record, to change in place. */
-  private me(state: MockState): User {
-    const found = state.currentUserId && state.users[state.currentUserId];
-    if (!found) throw new Error("Sign in first.");
-    return found.user;
+  private cardsOf(state: MockState, userId: string): TaskCard[] {
+    return newestFirst(
+      Object.values(state.cards)
+        .filter((stored) => stored.ownerId === userId)
+        .map(({ card, uploadedAt }) => ({ card, at: uploadedAt })),
+    ).map(({ card }) => card);
   }
 
-  private requireAgreements(state: MockState): void {
-    if (!this.me(state).policiesAccepted)
-      throw new Error("Accept the agreements first.");
+  async listMyCards(): Promise<MyCard[]> {
+    const state = this.loadState();
+    return this.cardsOf(state, this.me(state).id).map((card) => ({
+      ...card,
+      uploadedAt: state.cards[card.id].uploadedAt,
+      requestCount: state.requests[card.id]?.length ?? 0,
+    }));
+  }
+
+  /** A card the signed-in account owns. Anyone else gets "not found". */
+  private owned(state: MockState, cardId: string): TaskCard {
+    const stored = state.cards[cardId];
+    if (!stored || stored.ownerId !== this.me(state).id)
+      throw new Error("Task definition not found.");
+    return stored.card;
+  }
+
+  private dropCard(state: MockState, cardId: string): void {
+    const ownerId = state.cards[cardId].ownerId;
+    delete state.cards[cardId];
+    delete state.requests[cardId];
+    const submissions = state.bountySubmissions[ownerId] ?? {};
+    for (const [bountyId, submission] of Object.entries(submissions))
+      if (submission.cardId === cardId) delete submissions[bountyId];
+  }
+
+  async deleteCard(cardId: string): Promise<void> {
+    const state = this.loadState();
+    this.owned(state, cardId);
+    this.dropCard(state, cardId);
+    this.saveState(state);
+  }
+
+  async listCardRequests(cardId: string): Promise<CardRequest[]> {
+    const state = this.loadState();
+    this.owned(state, cardId);
+    return [...(state.requests[cardId] ?? [])].reverse();
+  }
+
+  async getPublicCard(cardId: string): Promise<PublicCard> {
+    const state = this.loadState();
+    const stored = state.cards[cardId];
+    const owner = stored && state.users[stored.ownerId]?.user;
+    if (!owner) throw new Error("Task definition not found.");
+    return {
+      card: stored.card,
+      owner: { profileId: owner.profileId, username: shownAs(owner) },
+    };
+  }
+
+  async getPublicProfile(profileId: string): Promise<PublicProfile> {
+    const state = this.loadState();
+    const owner = Object.values(state.users).find(
+      (u) => u.user.profileId === profileId,
+    )?.user;
+    if (!owner) throw new Error("Profile not found.");
+    return {
+      profileId: owner.profileId,
+      username: shownAs(owner),
+      cards: this.cardsOf(state, owner.id),
+    };
+  }
+
+  async sendCardRequest(
+    cardId: string,
+    input: CardRequestInput,
+  ): Promise<void> {
+    const state = this.loadState();
+    if (!state.cards[cardId]) throw new Error("Task definition not found.");
+    const name = input.name.trim();
+    const email = input.email.trim();
+    const message = input.message.trim();
+    if (!name || !message || !/^\S+@\S+\.\S+$/.test(email))
+      throw new Error("Enter your name, email and a message.");
+    (state.requests[cardId] ??= []).push({
+      id: randomId("req"),
+      name,
+      email,
+      message,
+      createdAt: new Date().toISOString(),
+    });
+    this.saveState(state);
   }
 
   async completeTutorial(): Promise<User> {
@@ -1025,7 +582,6 @@ export class MockBackend implements SurrenderApi {
     )
       throw new Error("Answer every question.");
     if (!user.quoteRequestedAt) {
-      state.quoteRequests ??= {};
       state.quoteRequests[user.id] = input;
       user.quoteRequestedAt = new Date().toISOString();
       this.saveState(state);
@@ -1038,211 +594,35 @@ export class MockBackend implements SurrenderApi {
   ): Promise<User> {
     const state = this.loadState();
     const user = this.me(state);
-    if (!input.ownershipAttestation)
-      throw new Error("Confirm you have the right to license this.");
     user.policiesAccepted = { ...input, acceptedAt: new Date().toISOString() };
     this.saveState(state);
     return user;
   }
 
-  async getGitHubInstallUrl(listingId: string): Promise<{ url: string }> {
-    const state = this.loadState();
-    this.requireAgreements(state);
-    this.owned(state, listingId);
-    if (this.githubApiUrl) {
-      return this.askGitHub<{ url: string }>(
-        `/v1/listings/${encodeURIComponent(listingId)}/github/install-url`,
-        { installed: !this.keptGitHub(state).authorization },
-      );
-    }
-    return { url: `${DEMO_GITHUB_PATH}/${encodeURIComponent(listingId)}` };
-  }
-
-  /** The seller came back from the real GitHub. The local server checks it with GitHub before anything is marked. */
-  private async completeRealGitHubInstall(
-    result: GitHubInstallResult,
-  ): Promise<Listing> {
-    const state = this.loadState();
-    if (!result.state || !result.code) {
-      // Repos were changed from GitHub's own settings, so there is no fresh proof: ask about the accounts already kept.
-      const mine = Object.values(state.listings).filter(
-        (l) => l.ownerId === state.currentUserId,
-      );
-      const known = this.keptGitHub(state).connections;
-      const listing =
-        known[result.installationId ?? ""] &&
-        (mine.find((l) => l.status === "pending_repos") ??
-          mine.find((l) =>
-            l.github.some((g) => g.installationId === result.installationId),
-          ));
-      if (!listing) throw new Error("Choose repos on GitHub again.");
-      return this.syncGitHub(listing.id);
-    }
-    const confirmed = await this.askGitHub<
-      LocalGitHubAccounts & { listingId: string }
-    >("/v1/github/installations", result);
-    const fresh = this.loadState();
-    const listing = this.owned(fresh, confirmed.listingId);
-    this.requireAgreements(fresh);
-    this.keptGitHub(fresh).authorization = confirmed.authorization;
-    for (const account of confirmed.connections)
-      this.applyGitHub(fresh, listing, account);
-    this.saveState(fresh);
-    return listing;
-  }
-
-  async completeGitHubInstall(result: GitHubInstallResult): Promise<Listing> {
-    if (this.githubApiUrl) return this.completeRealGitHubInstall(result);
-    const state = this.loadState();
-    // The mock's state is the listing id. The real API signs it and binds it to the user.
-    const listing = this.owned(state, result.state ?? "");
-    this.requireAgreements(state);
-
-    const [prefix, ...selected] = (result.installationId ?? "").split(".");
-    const owner = listing.projects
-      .filter((p) => selected.includes(p.id))
-      .map(githubOwner)[0];
-    if (prefix !== DEMO_INSTALLATION_PREFIX || !result.installationId || !owner)
-      throw new Error(
-        "GitHub didn't confirm the connection. Choose repos again.",
-      );
-
-    connectAccount(
-      listing,
-      { installationId: result.installationId, accountLogin: owner },
-      (p) => selected.includes(p.id),
-    );
-    withEstimate(listing);
-    this.saveState(state);
-    return listing;
-  }
-
-  async startProcessing(listingId: string): Promise<Listing> {
-    const state = this.loadState();
-    const listing = this.owned(state, listingId);
-    this.requireAgreements(state);
-    if (!listing.projects.some((p) => p.connected))
-      throw new Error("Connect at least 1 repo first.");
-    withEstimate(listing);
-    listing.status = "processing";
-    listing.processingStages = PROCESSING_STAGES.map((stage, i) => ({
-      ...stage,
-      status: i === 0 ? "completed" : i === 1 ? "running" : "queued",
-    }));
-    this.saveState(state);
-    return listing;
-  }
-
-  async simulateProcessingComplete(listingId: string): Promise<Listing> {
-    const state = this.loadState();
-    const listing = this.owned(state, listingId);
-    const { tasks, samples } = generateTasksAndSamples(listing);
-    listing.tasks = tasks;
-    listing.buyerSamples = samples;
-    listing.status = "ready";
-    withEstimate(listing);
-    listing.processingStages = listing.processingStages.map((s) => ({
-      ...s,
-      status: "completed",
-    }));
-    this.saveState(state);
-    return listing;
-  }
-
-  async setTaskListed(
-    listingId: string,
-    taskId: string,
-    listed: boolean,
-  ): Promise<Listing> {
-    const state = this.loadState();
-    const listing = this.owned(state, listingId);
-    const task = listing.tasks.find((t) => t.id === taskId);
-    if (!task) throw new Error("That task doesn't exist.");
-    task.listed = listed;
-    this.saveState(state);
-    return listing;
-  }
-
-  private receipt(): DeletionReceipt {
-    return {
-      deletedAt: new Date().toISOString(),
-      receiptId: `del_${Math.random().toString(36).slice(2, 10)}`,
-    };
-  }
-
-  private dropListing(state: MockState, listingId: string): void {
-    delete state.listings[listingId];
-  }
-
-  async deleteProject(projectId: string): Promise<DeletionReceipt> {
-    const state = this.loadState();
-    const userId = this.me(state).id;
-    const mine = Object.values(state.listings).filter(
-      (l) => l.ownerId === userId,
-    );
-    const target = mine
-      .flatMap((l) => l.projects)
-      .find((p) => p.id === projectId);
-    if (!target) throw new Error("Project not found.");
-
-    const submissions = state.bountySubmissions?.[userId] ?? {};
-    for (const listing of mine) {
-      const gone = listing.projects.filter((p) => sameProject(p, target));
-      if (gone.length === 0) continue;
-      const ids = new Set(gone.map((p) => p.id));
-      const tasks = new Set(
-        listing.tasks.filter((t) => ids.has(t.projectId)).map((t) => t.id),
-      );
-      listing.projects = listing.projects.filter((p) => !ids.has(p.id));
-      listing.tasks = listing.tasks.filter((t) => !tasks.has(t.id));
-      listing.buyerSamples = listing.buyerSamples.filter(
-        (s) => !tasks.has(s.taskId),
-      );
-      listing.sessionCount -= gone.reduce((sum, p) => sum + p.sessionCount, 0);
-      for (const [bountyId, submission] of Object.entries(submissions))
-        if (tasks.has(submission.taskId)) delete submissions[bountyId];
-
-      if (listing.projects.length === 0) {
-        this.dropListing(state, listing.id);
-        continue;
-      }
-      // With nothing connected and nothing built, the next step is choosing repos again.
-      if (
-        listing.tasks.length === 0 &&
-        !listing.projects.some((p) => p.connected)
-      )
-        listing.status = "pending_repos";
-      withEstimate(listing);
-    }
-    this.saveState(state);
-    return this.receipt();
-  }
-
   async deleteAccount(): Promise<DeletionReceipt> {
     const state = this.loadState();
     const userId = this.me(state).id;
-    for (const listing of Object.values(state.listings))
-      if (listing.ownerId === userId) this.dropListing(state, listing.id);
-    delete state.bountySubmissions?.[userId];
-    delete state.quoteRequests?.[userId];
-    delete state.githubAccounts?.[userId];
+    for (const [cardId, stored] of Object.entries(state.cards))
+      if (stored.ownerId === userId) this.dropCard(state, cardId);
+    for (const [token, claim] of Object.entries(state.claims))
+      if (claim.ownerId === userId) delete state.claims[token];
+    delete state.bountySubmissions[userId];
+    delete state.quoteRequests[userId];
     delete state.users[userId];
     state.currentUserId = null;
     this.saveState(state);
-    return this.receipt();
+    return {
+      deletedAt: new Date().toISOString(),
+      receiptId: randomId("del"),
+    };
   }
 
-  /** The bounty as the signed-in seller sees it: with their submission, while its task still exists. */
+  /** The bounty as the signed-in person sees it: with their submission, if they made one. */
   private bountyFor(state: MockState, spec: (typeof BOUNTIES)[number]): Bounty {
     const mine = state.currentUserId
-      ? state.bountySubmissions?.[state.currentUserId]?.[spec.id]
+      ? state.bountySubmissions[state.currentUserId]?.[spec.id]
       : undefined;
-    const listing = mine && state.listings[mine.listingId];
-    const stillThere =
-      listing &&
-      listing.ownerId === state.currentUserId &&
-      listing.tasks.some((t) => t.id === mine.taskId);
-    return { ...spec, submission: mine && stillThere ? mine : null };
+    return { ...spec, submission: mine ?? null };
   }
 
   private bountySpec(bountyId: string): (typeof BOUNTIES)[number] {
@@ -1260,27 +640,22 @@ export class MockBackend implements SurrenderApi {
     return this.bountyFor(this.loadState(), this.bountySpec(bountyId));
   }
 
-  async submitBountyTask(bountyId: string, taskId: string): Promise<Bounty> {
+  async submitBountyCard(bountyId: string, cardId: string): Promise<Bounty> {
     const spec = this.bountySpec(bountyId);
     const state = this.loadState();
     const userId = state.currentUserId;
-    if (!userId) throw new Error("Sign in to submit a task.");
-    // Only a task surrender.AI has built from the seller's own uploads can be submitted.
-    const listing = Object.values(state.listings).find(
-      (l) => l.ownerId === userId && l.tasks.some((t) => t.id === taskId),
-    );
-    const task = listing?.tasks.find((t) => t.id === taskId);
-    if (!listing || !task) throw new Error("Choose one of your tasks.");
+    if (!userId) throw new Error("Sign in to submit a task definition.");
+    // Only a card on the person's own profile can be submitted.
+    const stored = state.cards[cardId];
+    if (!stored || stored.ownerId !== userId)
+      throw new Error("Choose one of your task definitions.");
     const current = this.bountyFor(state, spec).submission;
     if (current && current.status !== "in_review")
       throw new Error("This submission has already been reviewed.");
 
-    state.bountySubmissions ??= {};
-    state.bountySubmissions[userId] ??= {};
-    state.bountySubmissions[userId][spec.id] = {
-      taskId,
-      listingId: listing.id,
-      taskTitle: task.title,
+    (state.bountySubmissions[userId] ??= {})[spec.id] = {
+      cardId,
+      cardTitle: stored.card.task.title,
       status: "in_review",
       submittedAt: new Date().toISOString(),
     };
@@ -1292,7 +667,7 @@ export class MockBackend implements SurrenderApi {
     const spec = this.bountySpec(bountyId);
     const state = this.loadState();
     const mine = state.currentUserId
-      ? state.bountySubmissions?.[state.currentUserId]
+      ? state.bountySubmissions[state.currentUserId]
       : undefined;
     if (mine?.[spec.id] && mine[spec.id].status !== "in_review")
       throw new Error("This submission has already been reviewed.");

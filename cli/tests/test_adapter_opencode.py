@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from surrender import schema as S
-from surrender.adapters import opencode as oc
-from surrender.adapters.opencode import OpenCode
+from pittari import schema as S
+from pittari.adapters import opencode as oc
+from pittari.adapters.opencode import OpenCode
 
 FIX = Path(__file__).parent / "fixtures" / "opencode"
 ROOT = "/work/demo/widget-service"

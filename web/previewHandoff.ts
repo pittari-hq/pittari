@@ -1,23 +1,25 @@
 import type { Plugin } from "vite";
 
-/** Where `surrender upload --local-preview` leaves its summary. The mock backend reads it back. */
-export const PREVIEW_PATH = "/__surrender/preview";
+/** Where `pittari upload --local-preview` leaves its task definitions. The mock backend reads them back. */
+export const PREVIEW_PATH = "/__pittari/preview";
 
-const TOKEN = /^clm_[A-Za-z0-9_-]{6,64}$/;
+const TOKEN = /^ccl_[A-Za-z0-9_-]{6,64}$/;
 const MAX_BYTES = 256 * 1024;
+const MAX_CARDS = 20;
 const MAX_KEPT = 20;
 const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 
 /**
- * Dev server only. The CLI's preview link used to carry the whole upload summary in
- * its fragment, which made it thousands of characters long. Now the CLI hands the
- * summary (counts and repo names, never session text) to this server, which keeps it
- * in memory, and the link is just /claim/<token>.
+ * Dev server only. The CLI PUTs `{ "cards": [...] }` to /__pittari/preview/<claimToken>
+ * and opens /claim/<claimToken>. This server keeps the cards in memory, and the mock
+ * backend fetches them from the same address when the claim page loads. Nothing leaves
+ * this machine. With no dev server to take them, the CLI puts the same JSON in the link
+ * instead, as `#cards=`.
  */
 export function previewHandoff(): Plugin {
-  const summaries = new Map<string, string>();
+  const kept = new Map<string, string>();
   return {
-    name: "surrender-preview-handoff",
+    name: "pittari-preview-handoff",
     apply: "serve",
     configureServer(server) {
       server.middlewares.use(PREVIEW_PATH, (req, res) => {
@@ -31,7 +33,7 @@ export function previewHandoff(): Plugin {
         if (!TOKEN.test(token)) return end(404);
 
         if (req.method === "GET") {
-          const found = summaries.get(token);
+          const found = kept.get(token);
           return found ? end(200, found) : end(404);
         }
         if (req.method !== "PUT") return end(405);
@@ -49,15 +51,22 @@ export function previewHandoff(): Plugin {
           if (size > MAX_BYTES) return end(413);
           const body = Buffer.concat(chunks).toString("utf8");
           try {
-            JSON.parse(body);
+            // The mock backend checks each card. Here, only the shape of the hand-off.
+            const { cards } = JSON.parse(body) as { cards?: unknown };
+            if (
+              !Array.isArray(cards) ||
+              cards.length < 1 ||
+              cards.length > MAX_CARDS
+            )
+              return end(400);
           } catch {
             return end(400);
           }
-          summaries.set(token, body);
+          kept.set(token, body);
           // Oldest out first: a Map keeps insertion order.
-          for (const old of summaries.keys()) {
-            if (summaries.size <= MAX_KEPT) break;
-            summaries.delete(old);
+          for (const old of kept.keys()) {
+            if (kept.size <= MAX_KEPT) break;
+            kept.delete(old);
           }
           end(204);
         });

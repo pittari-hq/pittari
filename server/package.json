@@ -1,9 +1,9 @@
 {
-  "name": "surrender-server",
+  "name": "pittari-server",
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "The surrender.AI servers: the hosted API for accounts and uploads, and the GitHub App that lets a seller pick repos.",
+  "description": "The Pittari servers: the hosted API for accounts and uploads, and the GitHub App that lets a seller pick repos.",
   "engines": {
     "node": ">=22.18"
   },

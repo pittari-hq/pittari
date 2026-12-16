@@ -12,7 +12,7 @@ interface AuthContextValue {
   loading: boolean;
   refreshUser: () => Promise<void>;
   register: (input: {
-    name: string;
+    username: string;
     email: string;
     password: string;
   }) => Promise<User>;
@@ -27,7 +27,7 @@ interface AuthContextValue {
   logout: () => Promise<void>;
 }
 
-const RETURN_TO_KEY = "surrender_after_sign_in";
+const RETURN_TO_KEY = "pittari_after_sign_in";
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
@@ -49,7 +49,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [refreshUser]);
 
   const register = useCallback(
-    async (input: { name: string; email: string; password: string }) => {
+    async (input: { username: string; email: string; password: string }) => {
       const u = await api.register(input);
       setUser(u);
       return u;

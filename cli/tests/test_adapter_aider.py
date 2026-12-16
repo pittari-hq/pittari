@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from surrender import schema as S
-from surrender.adapters import aider as aider_mod
-from surrender.adapters.aider import Aider, find_history_files
+from pittari import schema as S
+from pittari.adapters import aider as aider_mod
+from pittari.adapters.aider import Aider, find_history_files
 
 FIX = Path(__file__).parent / "fixtures" / "aider"
 NAME = ".aider.chat.history.md"

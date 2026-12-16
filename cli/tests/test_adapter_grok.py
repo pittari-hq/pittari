@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from surrender import schema as S
-from surrender.adapters.grok import GrokCli
+from pittari import schema as S
+from pittari.adapters.grok import GrokCli
 
 FIX = Path(__file__).parent / "fixtures" / "grok" / "home"
 GROUP = "%2Fwork%2Fdemo-app"

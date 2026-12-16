@@ -7,13 +7,13 @@ from pathlib import Path
 import pytest
 from fake_api import FakeApi
 
-from surrender import client
-from surrender.config import Config
-from surrender.packager import BundleArtifact
+from pittari import client
+from pittari.config import Config
+from pittari.packager import BundleArtifact
 
 
 def make_bundle(tmp_path: Path, size: int = 2600) -> BundleArtifact:
-    path = tmp_path / "bundle.surrender.tar.zst"
+    path = tmp_path / "bundle.pittari.tar.zst"
     data = os.urandom(size)
     path.write_bytes(data)
     return BundleArtifact(path=path, sha256=hashlib.sha256(data).hexdigest(), size_bytes=size, manifest={"sessionCount": 3})

@@ -3,9 +3,9 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "surrender"
-version = "0.1.0"
-description = "Find the AI coding sessions on your computer and upload them to surrender.AI."
+name = "pittari"
+version = "0.2.0"
+description = "Get a quote for what the work you've done with AI coding agents could be worth as RL tasks. Runs on your own computer."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -14,11 +14,13 @@ dependencies = [
     "pyarrow>=15.0",
     "zstandard>=0.22",
     "rich>=13.7",
+    "pillow>=10.1",
 ]
 keywords = [
     "ai-agents",
     "traces",
     "post-training",
+    "task-cards",
     "rl",
     "parquet",
     "claude-code",
@@ -29,19 +31,21 @@ keywords = [
 ]
 
 [project.urls]
-Homepage = "https://surrender.ai"
+Homepage = "https://pittari.com"
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+# Turns the CLI into the program the npm package installs. See npm/build.py.
+build = ["pyinstaller>=6.10"]
 
 [project.scripts]
-surrender = "surrender.cli:main"
+pittari = "pittari.cli:main"
 
 [tool.hatch.build.targets.sdist]
 include = ["src", "README.md", "LICENSE"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/surrender"]
+packages = ["src/pittari"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

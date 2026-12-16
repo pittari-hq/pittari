@@ -11,11 +11,11 @@ const realFetch = globalThis.fetch;
 const MADE_UP_CLIENT_SECRET = ["made", "up", "client", "secret"].join("-");
 
 function envFile(): string {
-  return join(mkdtempSync(join(tmpdir(), "surrender-setup-")), ".env");
+  return join(mkdtempSync(join(tmpdir(), "pittari-setup-")), ".env");
 }
 
 test("asks GitHub for read-only access to code, issues and pull requests, and nothing else", () => {
-  const m = manifest({ name: "surrender.AI", webUrl: "http://localhost:5173", redirectUrl: "http://localhost:8788/created", isPublic: false });
+  const m = manifest({ name: "Pittari", webUrl: "http://localhost:5173", redirectUrl: "http://localhost:8788/created", isPublic: false });
   assert.deepEqual(m.default_permissions, { contents: "read", issues: "read", metadata: "read", pull_requests: "read" });
   assert.deepEqual(m.callback_urls, ["http://localhost:5173/github/callback"]);
   assert.equal(m.request_oauth_on_install, true);
@@ -23,13 +23,13 @@ test("asks GitHub for read-only access to code, issues and pull requests, and no
   assert.equal("hook_attributes" in m, false);
 
   const hosted = manifest({
-    name: "surrender.AI",
-    webUrl: "https://app.surrender.ai",
+    name: "Pittari",
+    webUrl: "https://app.pittari.com",
     redirectUrl: "http://localhost:8788/created",
-    webhookUrl: "https://api.surrender.ai/v1/github/webhook",
+    webhookUrl: "https://api.pittari.com/v1/github/webhook",
     isPublic: true,
   });
-  assert.deepEqual(hosted.hook_attributes, { url: "https://api.surrender.ai/v1/github/webhook", active: true });
+  assert.deepEqual(hosted.hook_attributes, { url: "https://api.pittari.com/v1/github/webhook", active: true });
 });
 
 test("saves the new app's keys to a private file and prints none of them", async () => {
@@ -48,7 +48,7 @@ test("saves the new app's keys to a private file and prints none of them", async
       return new Response(
         JSON.stringify({
           id: 424242,
-          slug: "surrender-dev",
+          slug: "pittari-dev",
           client_id: "Iv1.madeup",
           client_secret: MADE_UP_CLIENT_SECRET,
           webhook_secret: null,
@@ -76,14 +76,14 @@ test("saves the new app's keys to a private file and prints none of them", async
   const back = await realFetch(`http://127.0.0.1:${port}/created?code=abc123&state=${state}`);
   assert.equal(back.status, 200);
   const { slug } = await done;
-  assert.equal(slug, "surrender-dev");
+  assert.equal(slug, "pittari-dev");
   assert.deepEqual(asked, ["POST https://api.github.com/app-manifests/abc123/conversions"]);
 
   assert.equal(statSync(file).mode & 0o777, 0o600);
   const loaded = loadConfig({}, file);
   assert.ok("config" in loaded);
   assert.equal(loaded.config.appId, "424242");
-  assert.equal(loaded.config.slug, "surrender-dev");
+  assert.equal(loaded.config.slug, "pittari-dev");
   assert.equal(loaded.config.privateKey, PRIVATE_KEY);
   assert.equal(loaded.config.clientSecret, MADE_UP_CLIENT_SECRET);
   // GitHub sent no webhook secret, so one was made: an empty one would accept anything.
@@ -100,8 +100,8 @@ test("saves the new app's keys to a private file and prints none of them", async
 
 test("will not replace an app that is already set up unless told to", async () => {
   const file = envFile();
-  writeFileSync(file, "GITHUB_APP_SLUG=surrender-existing\n");
-  await assert.rejects(() => runSetup({ envFile: file, openBrowser: false, log: () => {} }), /holds keys for "surrender-existing"/);
+  writeFileSync(file, "GITHUB_APP_SLUG=pittari-existing\n");
+  await assert.rejects(() => runSetup({ envFile: file, openBrowser: false, log: () => {} }), /holds keys for "pittari-existing"/);
   await assert.rejects(() => runSetup({ envFile: envFile(), org: "not/an org", openBrowser: false, log: () => {} }), /organization name/);
 });
 

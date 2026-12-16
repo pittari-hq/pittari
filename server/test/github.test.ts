@@ -36,7 +36,7 @@ async function refuses(run: () => Promise<unknown>, status: number, message: Reg
 test("sends the seller to the app's own install page, where GitHub offers the repo choice", () => {
   const { app } = setUp();
   const url = new URL(app.installUrl("user-1", "lst_abc"));
-  assert.equal(url.origin + url.pathname, "https://github.com/apps/surrender-test/installations/new");
+  assert.equal(url.origin + url.pathname, "https://github.com/apps/pittari-test/installations/new");
   assert.equal(app.listingFor(url.searchParams.get("state"), "user-1"), "lst_abc");
 });
 
@@ -219,7 +219,7 @@ test("follows changes made on GitHub's side", async () => {
 
 test("copies a repo the seller picked with every commit, branch, tag and pull request, and only those repos", async (t) => {
   const { github } = setUp();
-  const tmp = await mkdtemp(join(tmpdir(), "surrender-test-"));
+  const tmp = await mkdtemp(join(tmpdir(), "pittari-test-"));
   t.after(() => rm(tmp, { recursive: true, force: true }));
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { encoding: "utf8" }).trim();
@@ -266,7 +266,7 @@ test("copies a repo the seller picked with every commit, branch, tag and pull re
   assert.deepEqual(asked, []);
 
   // Picked, but GitHub has nothing to send: the error says so without Git's wording, and no copy is left behind
-  await refuses(() => app.clone("101", "example-dev/docs", join(tmp, "gone")), 502, /^surrender\.AI couldn't copy this repo from GitHub\. Try again in a minute\.$/);
+  await refuses(() => app.clone("101", "example-dev/docs", join(tmp, "gone")), 502, /^Pittari couldn't copy this repo from GitHub\. Try again in a minute\.$/);
   await assert.rejects(stat(join(tmp, "gone")));
 });
 
