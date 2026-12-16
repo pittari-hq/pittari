@@ -3,7 +3,7 @@
 Analyzes the work you've done with AI coding agents and gives you a quote for what it could be worth as RL tasks. It runs on your computer. Your code and your sessions stay there unless you run `pittari upload`.
 
 ```bash
-pipx install pittari
+npm install -g pittari
 ```
 
 ```bash

@@ -2,20 +2,14 @@
 
 Pittari analyzes the work you've done with AI coding agents and gives you a quote for what it could be worth as RL tasks. For each task, the quote holds a task scorecard: what you asked for, which agent and model tried it, how hard it was for the model, and an estimated value range.
 
-The CLI runs on your computer and saves the result as JSON. Once pittari.com is live, you'll be able to add your task scorecards to a profile where buyers can request them. Your code and your sessions stay on your computer unless you run `pittari upload`.
+The CLI runs on your computer and saves the result as JSON. You can add your task scorecards to a profile on pittari.com, where buyers can request them. Your code and your sessions stay on your computer unless you run `pittari upload`.
 
 This repo holds the open-source CLI, the server that stores the task scorecards you choose to upload, and the web app that shows your profile.
 
-## Status
-
-The CLI, the web app and the server for accounts and uploaded task scorecards are here. The hosted service isn't live yet. In development the web app runs on a mock that keeps demo data in your browser.
-
 ## Use it
 
-From the repo root:
-
 ```bash
-pipx install ./cli
+npm install -g pittari
 ```
 
 ```bash
