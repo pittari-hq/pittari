@@ -6,6 +6,19 @@ The CLI runs on your computer and saves the result as JSON. You can add your tas
 
 This repo holds the open-source CLI, the server that stores the task scorecards you choose to upload, and the web app that shows your profile.
 
+## Example task scorecards
+
+Made-up tasks, same layout as your downloads from pittari.com.
+
+<img src="docs/images/scorecards/pittari-prove-a-rate-limiter-stays-fair-under-clock-skew.png" alt="Task scorecard: Prove a rate limiter stays fair under clock skew" width="820">
+
+<p>
+<img src="docs/images/scorecards/pittari-add-offline-sync-to-a-mobile-notes-app.png" alt="Task scorecard: Add offline sync to a mobile notes app" width="400">
+<img src="docs/images/scorecards/pittari-fix-duplicate-charges-when-a-payment-webhook-is-retried.png" alt="Task scorecard: Fix duplicate charges when a payment webhook is retried" width="400">
+<img src="docs/images/scorecards/pittari-move-a-job-queue-from-polling-to-push-delivery.png" alt="Task scorecard: Move a job queue from polling to push delivery" width="400">
+<img src="docs/images/scorecards/pittari-cut-cold-start-time-of-an-image-resizing-service.png" alt="Task scorecard: Cut cold-start time of an image-resizing service" width="400">
+</p>
+
 ## Use it
 
 ```bash
