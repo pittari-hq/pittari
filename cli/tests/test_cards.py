@@ -950,10 +950,10 @@ def test_the_whole_flow_can_be_tried_against_a_web_app_on_this_machine(sessions_
     assert "Upload" not in out + err + asked[0] and "Sign in to add them to your profile" in out
 
 
-def test_the_session_upload_commands_are_hidden_unless_asked_for(monkeypatch):
+def test_saving_a_bundle_to_disk_is_hidden_unless_asked_for(monkeypatch):
     monkeypatch.delenv("PITTARI_VERIFY")
     names = set(cli.build_parser()._subparsers._group_actions[0].choices)
-    assert names == {"quote", "continue", "scan", "inspect", "link", "doctor", "config"}
+    assert names == {"quote", "continue", "check", "upload", "scan", "inspect", "link", "doctor", "config"}
 
 
 def test_the_installed_agents_are_run_with_no_tools_and_nothing_saved(monkeypatch, tmp_path: Path):

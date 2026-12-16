@@ -68,19 +68,30 @@ function WorkLine({
 export const agentLine = ({ agent }: Card) =>
   `${agent.harnessName} · ${agent.modelName}`;
 
-/** The outlined label at the top right: quiet while self-reported, green once verified. */
-function Verified({ card, className }: { card: Card; className?: string }) {
+/** The outlined label: quiet while self-reported, green once Pittari has checked an upload. */
+export function VerifiedMark({
+  verified,
+  className,
+}: {
+  verified: boolean;
+  className?: string;
+}) {
   return (
     <span
       className={cx(
         "shrink-0 whitespace-nowrap rounded-full border font-mono uppercase leading-none",
-        card.verified ? "border-ok/60 text-ok" : "border-line text-dim",
+        verified ? "border-ok/60 text-ok" : "border-line text-dim",
         className,
       )}
     >
-      {card.verified ? "Verified" : "Self-reported"}
+      {verified ? "Verified" : "Self-reported"}
     </span>
   );
+}
+
+/** The label at a card's top right. */
+function Verified({ card, className }: { card: Card; className?: string }) {
+  return <VerifiedMark verified={card.verified} className={className} />;
 }
 
 /** "TypeScript · Swift" */

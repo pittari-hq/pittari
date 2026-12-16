@@ -57,7 +57,9 @@ export const manifestKey = (uploadId: string) => `uploads/${uploadId}/manifest.j
 export function awsStorage(options: AwsStorageOptions): Storage {
   const { bucket: Bucket, table: TableName } = options;
   const s3 = options.s3 ?? new S3Client(S3_DEFAULTS);
-  const db = DynamoDBDocumentClient.from(options.dynamo ?? new DynamoDBClient());
+  const db = DynamoDBDocumentClient.from(options.dynamo ?? new DynamoDBClient(), {
+    marshallOptions: { removeUndefinedValues: true },
+  });
 
   /** Adds to a counter in one step, so two uploads at once can't both slip under the limit. */
   async function count(id: string, bytes: number, limit: number, now: Date): Promise<boolean> {
@@ -186,6 +188,18 @@ export function awsStorage(options: AwsStorageOptions): Storage {
             // What the claim link looks up. It only exists once the upload is whole.
             { Put: { TableName, Item: { id: claimKey(record.claimTokenHash), uploadId: record.id } } },
           ],
+        }),
+      );
+    },
+
+    async saveVerification(uploadId, verification) {
+      await db.send(
+        new UpdateCommand({
+          TableName,
+          Key: { id: uploadId },
+          UpdateExpression: "SET verification = :verification",
+          ConditionExpression: "attribute_exists(id)",
+          ExpressionAttributeValues: { ":verification": verification },
         }),
       );
     },

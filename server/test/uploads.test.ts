@@ -41,6 +41,7 @@ function memory(limit = Infinity) {
     listParts: async () => (state.joined || state.gone ? null : [...parts.values()]),
     joinParts: async (_r, list) => void (state.joined = list),
     retire: async () => {},
+    saveVerification: async (id, verification) => void records.set(id, { ...records.get(id)!, verification }),
   };
   return { storage, records, parts, state };
 }

@@ -163,6 +163,8 @@ test("signs up, signs out and signs back in", async () => {
     policiesAccepted: null,
     tutorialCompletedAt: null,
     quoteRequestedAt: null,
+    emailConfirmed: false,
+    deletionRequestedAt: null,
   });
   assert.deepEqual((await t.me(body.accessToken)).body, body.user);
 
@@ -521,8 +523,11 @@ test("in DynamoDB, an account and its username are written in one step", async (
     items.map((put: any) => put.Item.id.S),
     ["username#sam", "usr_1", "email#sam@x.com", "profile#prf_1"],
   );
-  // Each write only goes through if nothing is there yet.
-  for (const put of items) assert.equal(put.ConditionExpression, "attribute_not_exists(id)");
+  // Each write only goes through if nothing is there yet. A deleted account's emptied pointers count as nothing.
+  assert.deepEqual(
+    items.map((put: any) => put.ConditionExpression),
+    ["attribute_not_exists(userId)", "attribute_not_exists(id)", "attribute_not_exists(userId)", "attribute_not_exists(userId)"],
+  );
   assert.equal(items[0].Item.userId.S, "usr_1");
 });
 
@@ -542,12 +547,12 @@ test("in DynamoDB, tells a taken username from an email that already has an acco
 
 test("in DynamoDB, a username is set only on an account with none, and only if it is free", async () => {
   const t = dynamo();
-  t.state.reply = { Item: { id: { S: "usr_1" }, username: { S: "sam" } } };
+  t.state.reply = { Item: { id: { S: "usr_1" }, email: { S: "sam@x.com" }, username: { S: "sam" } } };
   assert.equal((await t.storage.setUsername("usr_1", "sam"))!.username, "sam");
   const [account, pointer] = t.sent[0].body.TransactItems;
   assert.equal(account.Update.ConditionExpression, "attribute_exists(id) AND attribute_not_exists(username)");
   assert.equal(pointer.Put.Item.id.S, "username#sam");
-  assert.equal(pointer.Put.ConditionExpression, "attribute_not_exists(id)");
+  assert.equal(pointer.Put.ConditionExpression, "attribute_not_exists(userId)");
   t.refuse("None", "ConditionalCheckFailed");
   assert.equal(await t.storage.setUsername("usr_1", "sam"), null);
 });
@@ -585,4 +590,39 @@ test("uploading a task definition again replaces the older upload of it", async 
   await attach(t.upload(4, ["tc_a"]));
   assert.deepEqual(t.retired.at(-1), ["upl_4", "upl_2"]);
   assert.deepEqual(await held(), { lst_2: ["tc_a"], lst_3: ["tc_b"] });
+});
+
+test("in DynamoDB, a deleted account is emptied at once, reads as gone, and frees its email and username", async () => {
+  const t = dynamo();
+  await t.storage.deleteUser(SAM, new Date("2026-12-15T12:00:00Z"));
+  const items = t.sent[0].body.TransactItems.map((item: any) => item.Put.Item);
+  assert.deepEqual(
+    items.map((item: any) => item.id.S),
+    ["usr_1", "email#sam@x.com", "username#sam", "profile#prf_1"],
+  );
+  // Nothing but the id and the moment DynamoDB may clear it away.
+  for (const item of items) assert.deepEqual(Object.keys(item).sort(), ["expiresAt", "id"]);
+
+  t.state.reply = { Item: items[0] };
+  assert.equal(await t.storage.getUser("usr_1"), null);
+  assert.equal(await t.storage.findByEmail("sam@x.com"), null);
+});
+
+test("in DynamoDB, an email link works once and before it expires, and the founder's lists are sets of ids", async () => {
+  const t = dynamo();
+  t.state.reply = { Attributes: { userId: { S: "usr_1" } } };
+  assert.equal(await t.storage.takeEmailConfirmation("abc", new Date("2026-12-15T12:00:00Z")), "usr_1");
+  assert.equal(t.sent[0].body.Key.id.S, "emailconfirm#abc");
+  assert.equal(
+    t.sent[0].body.ConditionExpression,
+    "attribute_exists(id) AND attribute_not_exists(used) AND expiresAt > :now",
+  );
+
+  await t.storage.queueAdd("paid", "rq_1");
+  assert.deepEqual([t.sent[1].body.Key.id.S, t.sent[1].body.UpdateExpression], ["queue#paid", "ADD ids :id"]);
+  assert.deepEqual(t.sent[1].body.ExpressionAttributeValues[":id"], { SS: ["rq_1"] });
+  await t.storage.queueRemove("paid", "rq_1");
+  assert.equal(t.sent[2].body.UpdateExpression, "DELETE ids :id");
+  t.state.reply = { Item: { id: { S: "queue#paid" }, ids: { SS: ["rq_2", "rq_1"] } } };
+  assert.deepEqual(await t.storage.queueList("paid"), ["rq_1", "rq_2"]);
 });

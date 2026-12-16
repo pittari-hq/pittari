@@ -36,14 +36,12 @@ A task definition is a short summary of one piece of work. It becomes public whe
 | `/v1/card-claims/{token}` | `GET` | Anyone with the link | `{ cards }` until an account claims the link. 410 "This link has expired." once it is claimed or 7 days old. 404 with the same words for a link the server doesn't know, which includes one DynamoDB has already deleted. |
 | `/v1/card-claims/{token}/attach` | `POST` | Signed in | `{ cards }`. 410 if another account has claimed the link or it is 7 days old. 409 if another account holds any card id in it, or if claiming would put the caller over 100 cards. |
 | `/v1/cards` | `GET` | Signed in | The caller's cards, newest first, each with `uploadedAt` and `requestCount`. |
-| `/v1/cards/{id}` | `DELETE` | Owner | Deletes the card and its requests. → `{}` |
-| `/v1/cards/{id}/requests` | `GET` | Owner | `[{ id, name, email, message, createdAt }]` |
+| `/v1/cards/{id}` | `DELETE` | Owner | Deletes the card and its unpaid requests. → `{}`. 409 while a buyer has paid for it and the seller hasn't been paid. |
 | `/v1/public/cards/{id}` | `GET` | Anyone | `{ card, owner: { profileId, username } }` |
 | `/v1/public/profiles/{profileId}` | `GET` | Anyone | `{ profileId, username, cards }`, newest first. |
-| `/v1/public/cards/{id}/requests` | `POST` | Anyone | `{ name, email, message }` → 201 `{}`. 429 if the network already sent 10 requests that hour, or the card already has 50 requests. |
 
 - **Checks.** The server builds each card again from the checked fields, so a field that isn't in the contract is never kept. Text is trimmed and can't hold line breaks or control characters.
-- **`verified` and `url`.** The server sets `verified` to `false` and `url` to `https://pittari.com` on every card, whatever was sent.
+- **`verified` and `url`.** The server sets `verified` to `false` and `url` to `https://pittari.com` on every card the CLI sends, whatever was sent. Only Pittari's own check of an upload sets `verified` to `true` (see Requests, checking and payment). Sending the card again from the CLI sets it back to `false`.
 - **Claim link.** Only the hash of `claimToken` is stored. A link works once, and for 7 days at most. The first account to attach owns the cards, and from then on the link has expired for everyone who opens it. The same account can send the attach call again (a retry) and nothing changes.
 - **Same id.** A card with an id the account already holds replaces that card and keeps its requests. A card with an id another account holds is refused with 409, along with the rest of its link.
 - **Public.** Only a card an account holds is public. The public calls return 404 for an unclaimed or deleted card.
@@ -51,6 +49,32 @@ A task definition is a short summary of one piece of work. It becomes public whe
 - **Requests.** `name` is 1 to 100 characters, `email` must be a valid address, and `message` is 1 to 1,000 characters and can have line breaks.
 - **Profile.** Every account has a `profileId`, made with the account. An account from before profiles gets one the next time it signs in or is seen signed in.
 - **Logs.** Card ids and counts only. Never a card's text, a request's message or an email address.
+
+## Requests, checking and payment
+
+A buyer asks for the work behind one task definition, with their own criteria and a price. The seller checks the task on their machine, uploads it so Pittari can check it too, and accepts or declines. Accepting is the seller's approval to share that upload with that buyer once they pay. The rules are in [`server/src/requests.ts`](../server/src/requests.ts), [`verification.ts`](../server/src/verification.ts), [`payments.ts`](../server/src/payments.ts) and [`admin.ts`](../server/src/admin.ts).
+
+| Path | Method | Who | Does |
+| :--- | :--- | :--- | :--- |
+| `/v1/public/cards/{id}/requests` | `POST` | Anyone | `{ name, email, criteria, offerUsd, message? }` → 201 `{}`. 1 to 12 criteria of up to 160 characters, a whole-dollar offer from 1 to 100000, a message of up to 1000 characters. The buyer is emailed a link to `/r/{token}`. Kept for 48 hours unless they open it. 429 after 10 requests an hour from one network or 5 a day to one address, or once the card has 50 requests. 502 if the email can't be sent. |
+| `/v1/public/requests/{token}` | `GET` | The buyer | `{ title, cardId, seller, message, criteria: [{ text, met }], offerUsd, status, verified, canPay, createdAt }`. `met` and `verified` stay empty until the seller accepts. |
+| `/v1/public/requests/{token}/confirm` | `POST` | The buyer | Makes the request live and emails the seller, once. Safe to call every time the page opens. |
+| `/v1/public/requests/{token}/checkout` | `POST` | The buyer | → `{ url }`, Stripe's checkout page for the offer. 409 unless accepted and unpaid. 503 until Stripe is set up. |
+| `/v1/requests/{id}` | `GET` | The CLI | `{ id, cardId, fingerprint, title, criteria, offerUsd, status }`. Nothing about the buyer. The id (`rq_…`) is only ever shown to the seller. |
+| `/v1/cards/{id}/requests` | `GET` | Owner | The card's confirmed requests, oldest first: `{ id, cardId, buyer, message, criteria: [{ text, met }], offerUsd, status, createdAt, checkedAt, acceptedAt, declinedAt, paidAt, paidOutAt }`. |
+| `/v1/requests/{id}/accept` | `POST` | Owner | 409 until Pittari has checked an upload for this request. Emails the buyer. |
+| `/v1/requests/{id}/decline` | `POST` | Owner | 409 once paid. Emails the buyer. |
+| `/v1/stripe/webhook` | `POST` | Stripe | Believed only with Stripe's signature. A paid checkout for the full offer marks the request paid, once, and emails Pittari's team, the seller and the buyer. |
+| `/v1/admin/queue` | `GET` | Pittari's team | `{ sales, deletions }`: paid sales waiting to be delivered or paid out, and open deletion requests. 404 for everyone else. |
+| `/v1/admin/requests/{id}/delivered`, `/paid-out` | `POST` | Pittari's team | Records each step. Paying out emails the seller. |
+| `/v1/admin/deletions/{userId}/done` | `POST` | Pittari's team | Deletes that account's uploads, takes off the Verified marks they earned, and emails the person. |
+
+- **Email first.** A seller hears about a request only after its buyer has opened the link sent to their address. A seller is emailed only at an address they have confirmed: a Google sign-in, or the link sent when a password account is made.
+- **What a buyer sees.** Before the seller accepts: the task's title, their own criteria and offer, and the status. After: met or not met for each criterion, and whether the task is verified. Never the reasons, and never sessions or code. Those are sent by Pittari's team after payment.
+- **Checking.** When an upload is complete and has an owner, the server starts the verifier with `{ uploadId, bundleSha256, sizeBytes, tasks: [{ cardId, fingerprint }], request? }`. The verifier is a separate function with its own role: it can read that bundle, call Anthropic, and send its report back to the API function. It can't read or write the table. It runs the CLI's own scoring code on the bundle. For each task whose session matches the card's fingerprint, the server replaces the card's `work`, `scores`, `rubric`, `counts`, `estimate` and `reviewedBy` with the verifier's and sets `verified`. The title, summary and acceptance criteria stay as the seller wrote them.
+- **An upload for a request** (`requestId` on `POST /v1/uploads`) belongs to the task's owner as soon as it is complete, with no claim link to open. Its report also fills in `met` for each of the request's criteria.
+- **Paid means paid.** A request is marked paid only by Stripe's signed call, for the full offer, on a request the seller accepted. After that it can't be declined, its results can't change, and its task and its owner's account can't be deleted until the seller is paid.
+- **The price.** The buyer pays the offer. The seller gets all of it. Pittari takes no fee and pays Stripe's.
 
 ## Upload (CLI)
 
@@ -141,7 +165,10 @@ Calls about an account carry `Authorization: Bearer <accessToken>` and get HTTP 
 | `/v1/auth/google/url` | `POST` | → `{ url }`: Google's consent screen, with a `state` that works once and lasts 10 minutes. The web app remembers it and refuses any other on the way back. Redirect URI: `https://app.pittari.com/auth/google/callback`. Ask for the `openid` and `email` scopes only. |
 | `/v1/auth/google` | `POST` | `{ code, state }` → `{ user, accessToken }`. Sign in the account with that Google account ID, creating it the first time. If the email already has a password account, it switches to Google only when Google runs the mailbox (Gmail or Workspace): the password and old sessions stop working. Otherwise 409. |
 | `/v1/auth/logout` | `POST` | Ends this session. |
-| `/v1/auth/me` | `GET` | Current user: `{ id, profileId, email, username, name, createdAt, policiesAccepted, tutorialCompletedAt, quoteRequestedAt }`. `profileId` is the account's public id, used on task card pages. |
+| `/v1/auth/me` | `GET` | Current user: `{ id, profileId, email, username, name, createdAt, policiesAccepted, tutorialCompletedAt, quoteRequestedAt, emailConfirmed, deletionRequestedAt }`. `profileId` is the account's public id, used on task card pages. |
+| `/v1/account/email-confirmation` | `POST` | Sends the "Confirm your email" link again, to a signed-in account whose address isn't confirmed. → the user. 3 an hour. |
+| `/v1/auth/confirm-email` | `POST` | `{ token }` from that link → `{}`. The link works once, for 24 hours. |
+| `/v1/account/deletion-requests` | `POST` | Asks Pittari to delete the sessions and code the account uploaded. → the user, with `deletionRequestedAt` set. Pittari's team is emailed and does it within 30 days. Asking again keeps the first date. |
 | `/v1/account/tutorial/complete` | `POST` | The seller finished or skipped "how it works". → the user, with `tutorialCompletedAt` set. |
 | `/v1/account/quote-request` | `POST` | Someone whose data isn't code asks for a custom quote. `{ fullName, datasetSize, dataTypes, industries, primaryLanguage, canLicense }` → the user, with `quoteRequestedAt` set. The choices are the strings in [`web/src/data/quoteRequest.ts`](../web/src/data/quoteRequest.ts). Reject an empty name, and an empty `dataTypes` or `industries`. Store it and notify Pittari's team, who reply to the account's email. Once per account: a second call changes nothing. Delete it with the account. |
 | `/v1/account/policies/accept` | `POST` | `{ usageAgreementVersion, privacyPolicyVersion, sellerLicensingVersion }` → the user, with `policiesAccepted` set. Store the versions, the time and the user. Return `policiesAccepted: null` again when a version changes. Required before GitHub can be connected. |
@@ -193,7 +220,7 @@ Work for a bounty reaches Pittari the same way as any other task: sessions uploa
 
 The backend sets `estimate`, always a range: `{ lowUsd, highUsd }`. Responses carry those two amounts only, and nothing that went into them. It is 0 to 0 until there is one, and the web app then shows no figure. Keep the low end conservative: a seller should be surprised by a higher sale, not a lower one.
 
-Prices belong to tasks. A task's `estimate` is what it may sell for. A listing's is what the seller may earn, after Pittari's 20%: the initial quote until its tasks are built, then a range based on those tasks, which is 0 to 0 when none were built. Its low end also allows for tasks that never sell, so it is lower than the sum of the tasks' low ends. Projects have no price. `listing.tokenCount` counts tokens in the listing's sessions: those of connected projects, or of every project with a GitHub remote before one is connected.
+Prices belong to tasks. A task's `estimate` is what it may sell for. A listing's is what the seller may earn: the initial quote until its tasks are built, then a range based on those tasks, which is 0 to 0 when none were built. Its low end also allows for tasks that never sell, so it is lower than the sum of the tasks' low ends. Projects have no price. `listing.tokenCount` counts tokens in the listing's sessions: those of connected projects, or of every project with a GitHub remote before one is connected.
 
 ## Choosing repos with the GitHub App
 

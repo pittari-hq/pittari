@@ -3,25 +3,21 @@ import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { test } from "node:test";
 import { DynamoDBClient } from "@aws-sdk/client-dynamodb";
-import { createAccountApi, type UserRecord } from "../src/accounts.ts";
+import { createAccountApi } from "../src/accounts.ts";
 import {
   type CardClaim,
-  type CardRequest,
-  type CardStorage,
   CLAIM_TTL_MS,
   createCardApi,
   MAX_BODY_BYTES,
   MAX_CARDS_PER_ACCOUNT,
   MAX_CARDS_PER_CALL,
-  MAX_REQUESTS_PER_CARD,
-  REQUEST_LIMIT,
-  type StoredCard,
   UPLOAD_LIMIT,
 } from "../src/cards.ts";
 import { BOUNTIES, MAX_BOUNTIES, checkBounties } from "../src/bounties.ts";
 import { cardStorage } from "../src/cardStorage.ts";
 import { hash } from "../src/http.ts";
 import { memory } from "./fake-accounts.ts";
+import { cardMemory } from "./fake-cards.ts";
 import { CARD } from "./a-card.ts";
 
 const PASSWORD = ["correct", "horse", "battery"].join(" ");
@@ -37,60 +33,6 @@ function card(change: (c: any) => void = () => {}) {
 
 /** A good card with its own id. */
 const numbered = (n: number) => card((c) => (c.id = `tc_${String(n).padStart(24, "0")}`));
-
-/** The card side of the DynamoDB table in memory. It changes the same accounts the account API reads. */
-function cardMemory(users: Map<string, UserRecord>) {
-  const claims = new Map<string, CardClaim>();
-  const cards = new Map<string, StoredCard>();
-  const requests = new Map<string, CardRequest[]>();
-  const storage: CardStorage = {
-    saveClaim: async (claim) => void claims.set(claim.tokenHash, claim),
-    findClaim: async (tokenHash) => claims.get(tokenHash) ?? null,
-    async attach(claim, userId, at, room) {
-      const user = users.get(userId)!;
-      const others = claim.cards.some((c) => cards.has(c.id) && cards.get(c.id)!.ownerId !== userId);
-      if (claims.get(claim.tokenHash)!.ownerId || others) return "taken";
-      if ((user.cards?.size ?? 0) > room) return "full";
-      claims.set(claim.tokenHash, { ...claim, ownerId: userId, cards: [] });
-      for (const c of claim.cards) {
-        const requestCount = cards.get(c.id)?.requestCount ?? 0;
-        cards.set(c.id, {
-          card: c,
-          ownerId: userId,
-          uploadedAt: at.toISOString(),
-          requestCount,
-        });
-      }
-      users.set(userId, {
-        ...user,
-        cards: new Set([...(user.cards ?? []), ...claim.cardIds]),
-      });
-      return "attached";
-    },
-    getCard: async (id) => cards.get(id) ?? null,
-    getCards: async (ids) => ids.flatMap((id) => cards.get(id) ?? []),
-    async deleteCard(id, userId) {
-      if (cards.get(id)?.ownerId !== userId) return false;
-      cards.delete(id);
-      requests.delete(id);
-      const user = users.get(userId)!;
-      users.set(userId, {
-        ...user,
-        cards: new Set([...(user.cards ?? [])].filter((held) => held !== id)),
-      });
-      return true;
-    },
-    async addRequest(cardId, request, most) {
-      const held = cards.get(cardId);
-      if (!held || held.requestCount >= most) return false;
-      cards.set(cardId, { ...held, requestCount: held.requestCount + 1 });
-      requests.set(cardId, [...(requests.get(cardId) ?? []), request]);
-      return true;
-    },
-    getRequests: async (cardId) => requests.get(cardId) ?? [],
-  };
-  return { storage, claims, cards, requests };
-}
 
 function setup() {
   const accounts = memory();
@@ -144,19 +86,6 @@ function setup() {
     const { body } = await send(cards);
     return call("POST", `/v1/card-claims/${body.claimToken}/attach`, undefined, token);
   }
-  const ask = (id = CARD.id, over: object = {}, ip?: string) =>
-    call(
-      "POST",
-      `/v1/public/cards/${id}/requests`,
-      {
-        name: "Kim Lee",
-        email: "kim@buyer.test",
-        message: "We'd like to license this.",
-        ...over,
-      },
-      undefined,
-      ip,
-    );
   const pass = (ms: number) => void (clock.now = new Date(clock.now.getTime() + ms));
   return {
     ...store,
@@ -169,7 +98,6 @@ function setup() {
     signUp,
     send,
     give,
-    ask,
     pass,
   };
 }
@@ -525,7 +453,7 @@ test("lists an account's cards newest first, with when they arrived and how many
   await t.give(sam, [numbered(1)]);
   t.pass(60_000);
   await t.give(sam, [numbered(2)]);
-  await t.ask(numbered(1).id);
+  t.cards.set(numbered(1).id, { ...t.cards.get(numbered(1).id)!, requestCount: 1 });
 
   const { status, body } = await t.call("GET", "/v1/cards", undefined, sam);
   assert.equal(status, 200);
@@ -539,7 +467,7 @@ test("sending a card again replaces the one the account has", async () => {
   const t = setup();
   const sam = await t.signUp("sam@x.com");
   await t.give(sam);
-  await t.ask();
+  t.cards.set(CARD.id, { ...t.cards.get(CARD.id)!, requestCount: 1 });
   t.pass(60_000);
 
   const again = await t.give(sam, [card((c) => (c.task.title = "Add offline sync, second try"))]);
@@ -550,7 +478,6 @@ test("sending a card again replaces the one the account has", async () => {
   assert.equal(body[0].uploadedAt, "2026-12-14T12:01:00.000Z");
   // What buyers already asked about it stays.
   assert.equal(body[0].requestCount, 1);
-  assert.equal((await t.call("GET", `/v1/cards/${CARD.id}/requests`, undefined, sam)).body.length, 1);
 });
 
 test("nobody can take over a card by sending one with its id", async () => {
@@ -568,59 +495,36 @@ test("nobody can take over a card by sending one with its id", async () => {
   assert.equal((await t.call("GET", `/v1/public/cards/${numbered(5).id}`)).status, 404);
 });
 
-test("only the owner can delete a card or read its requests", async () => {
+test("only the owner can delete a card", async () => {
   const t = setup();
   const sam = await t.signUp("sam@x.com");
   const kim = await t.signUp("kim@x.com");
   await t.give(sam);
-  await t.ask();
   const path = `/v1/cards/${CARD.id}`;
   const missing = `/v1/cards/${numbered(404).id}`;
 
-  for (const [method, suffix] of [
-    ["DELETE", ""],
-    ["GET", "/requests"],
-  ]) {
-    assert.equal((await t.call(method, path + suffix)).status, 401);
-    const theirs = await t.call(method, path + suffix, undefined, kim);
-    assert.equal(theirs.status, 404);
-    // Someone else's card and one that doesn't exist get the same answer.
-    assert.deepEqual(theirs, await t.call(method, missing + suffix, undefined, kim));
-  }
+  assert.equal((await t.call("DELETE", path)).status, 401);
+  const theirs = await t.call("DELETE", path, undefined, kim);
+  assert.equal(theirs.status, 404);
+  // Someone else's card and one that doesn't exist get the same answer.
+  assert.deepEqual(theirs, await t.call("DELETE", missing, undefined, kim));
   assert.equal((await t.call("GET", "/v1/cards")).status, 401);
   assert.equal(t.cards.size, 1);
-
-  const requests = await t.call("GET", `${path}/requests`, undefined, sam);
-  assert.equal(requests.status, 200);
-  assert.deepEqual(requests.body, [
-    {
-      id: requests.body[0].id,
-      name: "Kim Lee",
-      email: "kim@buyer.test",
-      message: "We'd like to license this.",
-      createdAt: "2026-12-14T12:00:00.000Z",
-    },
-  ]);
-  assert.match(requests.body[0].id, /^req_/);
 });
 
-test("deleting a card takes it and its requests away everywhere", async () => {
+test("deleting a card takes it away everywhere", async () => {
   const t = setup();
   const sam = await t.signUp("sam@x.com");
   const { body } = await t.send([CARD, numbered(2)]);
   const link = `/v1/card-claims/${body.claimToken}`;
   await t.call("POST", `${link}/attach`, undefined, sam);
-  await t.ask();
   const profileId = (await t.call("GET", "/v1/auth/me", undefined, sam)).body.profileId;
 
   const gone = await t.call("DELETE", `/v1/cards/${CARD.id}`, undefined, sam);
   assert.equal(gone.status, 200);
   assert.deepEqual(gone.body, {});
-  assert.equal(t.requests.size, 0);
   assert.equal((await t.call("DELETE", `/v1/cards/${CARD.id}`, undefined, sam)).status, 404);
-  assert.equal((await t.call("GET", `/v1/cards/${CARD.id}/requests`, undefined, sam)).status, 404);
   assert.equal((await t.call("GET", `/v1/public/cards/${CARD.id}`)).status, 404);
-  assert.equal((await t.ask()).status, 404);
   assert.deepEqual(
     (await t.call("GET", "/v1/cards", undefined, sam)).body.map((c: any) => c.id),
     [numbered(2).id],
@@ -632,9 +536,9 @@ test("deleting a card takes it and its requests away everywhere", async () => {
   assert.equal((await t.call("GET", link)).status, 410);
   assert.doesNotMatch(JSON.stringify([...t.claims.values()]), /offline sync/);
 
-  // Sent again, it starts over with no requests.
+  // Sent again, it starts over.
   await t.give(sam);
-  assert.equal((await t.call("GET", `/v1/cards/${CARD.id}/requests`, undefined, sam)).body.length, 0);
+  assert.equal((await t.call("GET", "/v1/cards", undefined, sam)).body.find((c: any) => c.id === CARD.id).requestCount, 0);
 });
 
 test("only a card an account holds is public", async () => {
@@ -642,7 +546,6 @@ test("only a card an account holds is public", async () => {
   const { body } = await t.send();
   const page = `/v1/public/cards/${CARD.id}`;
   assert.equal((await t.call("GET", page)).status, 404);
-  assert.equal((await t.ask()).status, 404);
 
   const sam = await t.signUp("sam@x.com");
   await t.call("POST", `/v1/card-claims/${body.claimToken}/attach`, undefined, sam);
@@ -683,7 +586,6 @@ test("a profile shows its account's cards, newest first, and nothing else about 
   t.pass(60_000);
   await t.give(sam, [numbered(2)]);
   await t.give(kim, [numbered(3)]);
-  await t.ask(numbered(1).id);
   const me = (await t.call("GET", "/v1/auth/me", undefined, sam)).body;
 
   const { status, body } = await t.call("GET", `/v1/public/profiles/${me.profileId}`);
@@ -699,74 +601,6 @@ test("a profile shows its account's cards, newest first, and nothing else about 
   assert.equal((await t.call("GET", "/v1/public/profiles/prf_made-up")).status, 404);
   // An account's own id doesn't open its profile.
   assert.equal((await t.call("GET", `/v1/public/profiles/${me.id}`)).status, 404);
-});
-
-test("checks a buyer's request before keeping it", async () => {
-  const t = setup();
-  await t.give(await t.signUp("sam@x.com"));
-  for (const over of [
-    { name: "" },
-    { name: "   " },
-    { name: 7 },
-    { name: "x".repeat(101) },
-    { name: "Kim\nLee" },
-    { email: "kim" },
-    { email: "" },
-    { email: `${"k".repeat(250)}@x.com` },
-    { message: "" },
-    { message: "  \n " },
-    { message: "x".repeat(1001) },
-    { message: ["hello"] },
-    { message: "Reads \u202e backwards" },
-    { message: "Bell \u0007" },
-  ]) {
-    assert.equal((await t.ask(CARD.id, over)).status, 400, JSON.stringify(over));
-  }
-  assert.equal(t.requests.size, 0);
-
-  const kept = await t.ask(CARD.id, {
-    name: " Kim Lee ",
-    email: " Kim@Buyer.test ",
-    message: "Hello.\r\n\r\nCan we talk?  ",
-    extra: "not kept",
-  });
-  assert.equal(kept.status, 201);
-  assert.deepEqual(kept.body, {});
-  const [request] = t.requests.get(CARD.id)!;
-  assert.deepEqual(request, {
-    id: request.id,
-    name: "Kim Lee",
-    email: "kim@buyer.test",
-    message: "Hello.\n\nCan we talk?",
-    createdAt: "2026-12-14T12:00:00.000Z",
-  });
-});
-
-test("keeps at most 50 requests for a card", async () => {
-  const t = setup();
-  const sam = await t.signUp("sam@x.com");
-  await t.give(sam);
-  for (let i = 0; i < MAX_REQUESTS_PER_CARD; i++) {
-    assert.equal((await t.ask(CARD.id, {}, `198.51.100.${i}`)).status, 201);
-  }
-  assert.equal((await t.ask(CARD.id, {}, "192.0.2.1")).status, 429);
-  assert.equal(
-    (await t.call("GET", `/v1/cards/${CARD.id}/requests`, undefined, sam)).body.length,
-    MAX_REQUESTS_PER_CARD,
-  );
-  assert.equal((await t.call("GET", "/v1/cards", undefined, sam)).body[0].requestCount, MAX_REQUESTS_PER_CARD);
-});
-
-test("stops one network sending requests without end", async () => {
-  const t = setup();
-  await t.give(await t.signUp("sam@x.com"));
-  for (let i = 0; i < REQUEST_LIMIT.tries; i++) assert.equal((await t.ask()).status, 201);
-  assert.equal((await t.ask()).status, 429);
-  // A request that fails its checks doesn't count, and another network isn't held up.
-  assert.equal((await t.ask(CARD.id, { email: "nope" }, "198.51.100.1")).status, 400);
-  assert.equal((await t.ask(CARD.id, {}, "198.51.100.1")).status, 201);
-  t.pass(REQUEST_LIMIT.windowMs);
-  assert.equal((await t.ask()).status, 201);
 });
 
 test("stops one network sending cards without end, and everyone together at a daily total", async () => {
@@ -842,16 +676,15 @@ test("an account from before profiles can claim cards and gets a profile for the
   assert.equal((await t.call("GET", `/v1/public/profiles/${owner.profileId}`)).body.cards.length, 1);
 });
 
-test("logs ids and counts, never what a card or a request says", async () => {
+test("logs ids and counts, never what a card says", async () => {
   const t = setup();
   const sam = await t.signUp("sam@x.com");
   await t.give(sam, [CARD, numbered(2)]);
-  await t.ask();
   await t.call("DELETE", `/v1/cards/${CARD.id}`, undefined, sam);
   await t.send([card((c) => (c.task.title = ""))]);
 
   const events = t.lines.map((line) => line.event);
-  assert.deepEqual(events, ["account.created", "cards.uploaded", "cards.claimed", "card.requested", "card.deleted"]);
+  assert.deepEqual(events, ["account.created", "cards.uploaded", "cards.claimed", "card.deleted"]);
   assert.deepEqual(t.lines[1], { event: "cards.uploaded", count: 2 });
   assert.doesNotMatch(JSON.stringify(t.lines), /offline sync|Kim Lee|buyer\.test|license this|sam@|\/claim\//);
 });
@@ -960,7 +793,7 @@ test("in DynamoDB, a deleted card is emptied at once and reads as gone", async (
   assert.equal(card.ConditionExpression, "ownerId = :user");
   assert.match(card.UpdateExpression, /^SET expiresAt = :now REMOVE #card, ownerId/);
   assert.equal(requests.Key.id.S, `cardrequests#${CARD.id}`);
-  assert.equal(requests.UpdateExpression, "SET expiresAt = :now REMOVE #requests");
+  assert.equal(requests.UpdateExpression, "SET expiresAt = :now REMOVE #requests, #ids");
   assert.deepEqual(user.ExpressionAttributeValues, {
     ":ids": { SS: [CARD.id] },
   });
@@ -974,26 +807,6 @@ test("in DynamoDB, a deleted card is emptied at once and reads as gone", async (
 
   t.refuse("ConditionalCheckFailed", "None", "None");
   assert.equal(await t.storage.deleteCard(CARD.id, "usr_2", new Date()), false);
-});
-
-test("in DynamoDB, a request is counted on its card in the same step, up to the cap", async () => {
-  const t = dynamo();
-  const request = {
-    id: "req_1",
-    name: "Kim Lee",
-    email: "kim@buyer.test",
-    message: "Hello",
-    createdAt: "2026-12-14T12:00:00.000Z",
-  };
-  assert.equal(await t.storage.addRequest(CARD.id, request, 50), true);
-  const [card, requests] = t.sent[0].body.TransactItems.map((item: any) => item.Update);
-  assert.equal(card.UpdateExpression, "ADD requestCount :one");
-  assert.match(card.ConditionExpression, /^attribute_exists\(ownerId\) AND .*requestCount < :most/);
-  assert.deepEqual(card.ExpressionAttributeValues[":most"], { N: "50" });
-  assert.equal(requests.ExpressionAttributeValues[":new"].L[0].M.email.S, "kim@buyer.test");
-
-  t.refuse("ConditionalCheckFailed", "None");
-  assert.equal(await t.storage.addRequest(CARD.id, request, 50), false);
 });
 
 test("in DynamoDB, unclaimed cards carry the time they expire", async () => {
@@ -1010,4 +823,23 @@ test("in DynamoDB, unclaimed cards carry the time they expire", async () => {
   t.state.reply = { Item };
   const found = await t.storage.findClaim("abc");
   assert.deepEqual(found, CLAIM);
+});
+
+test("in DynamoDB, only the session that was checked can be marked verified, and only for its owner", async () => {
+  const t = dynamo();
+  const checked = { ...(CARD as unknown as CardClaim["cards"][number]), verified: true };
+  assert.equal(await t.storage.setVerified(checked, "usr_1"), true);
+  const { Key, UpdateExpression, ConditionExpression, ExpressionAttributeValues } = t.sent[0].body;
+  assert.equal(Key.id.S, `card#${CARD.id}`);
+  assert.equal(UpdateExpression, "SET #card = :card");
+  assert.equal(ConditionExpression, "ownerId = :user AND #card.fingerprint = :fingerprint");
+  assert.deepEqual(ExpressionAttributeValues[":fingerprint"], { S: CARD.fingerprint });
+  assert.deepEqual(ExpressionAttributeValues[":card"].M.verified, { BOOL: true });
+
+  await t.storage.clearVerified(CARD.id, "usr_1");
+  assert.equal(t.sent[1].body.UpdateExpression, "SET #card.verified = :no");
+
+  t.state.status = 400;
+  t.state.reply = { __type: "com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException" };
+  assert.equal(await t.storage.setVerified(checked, "usr_2"), false);
 });

@@ -31,6 +31,10 @@ export interface User {
   tutorialCompletedAt: string | null;
   /** When they asked for a custom quote for data that isn't code. */
   quoteRequestedAt: string | null;
+  /** Whether they opened the link sent to their address. Always true for a Google sign-in. */
+  emailConfirmed: boolean;
+  /** Set while a request to delete the sessions and code they sent is open. */
+  deletionRequestedAt: string | null;
 }
 
 /** What someone with data that isn't code tells Pittari. The reply goes to their account email. */
@@ -131,16 +135,107 @@ export interface MyCard extends TaskCard {
   requestCount: number;
 }
 
-/** What a buyer sends to a card's owner. */
+/** The most a buyer's request can hold. The server refuses more. */
+export const REQUEST_LIMITS = {
+  nameLength: 100,
+  criteria: 12,
+  criterionLength: 160,
+  offerUsd: 100_000,
+  messageLength: 1000,
+} as const;
+
+/** What a buyer sends to ask for the sessions and code behind a card. */
 export interface CardRequestInput {
   name: string;
   email: string;
-  message: string;
+  /** What they need the work to meet: 1 to 12 lines, each 1 to 160 characters. */
+  criteria: string[];
+  /** Whole dollars, 1 to 100,000. */
+  offerUsd: number;
+  /** Up to 1,000 characters. */
+  message?: string;
 }
 
-export interface CardRequest extends CardRequestInput {
-  id: string;
+/** One line of a request, and what Pittari's check found. Null: not checked, or it couldn't tell. */
+export interface RequestCriterion {
+  text: string;
+  met: boolean | null;
+}
+
+/** A request as the buyer sees it, on the page their emailed link opens. */
+export interface BuyerRequest {
+  title: string;
+  /** Null once the task definition is gone. */
+  cardId: string | null;
+  /** The seller's public name. */
+  seller: string;
+  message: string;
+  /** `met` is always null until the seller accepts. */
+  criteria: RequestCriterion[];
+  offerUsd: number;
+  status:
+    "unconfirmed" | "open" | "accepted" | "declined" | "paid" | "delivered";
+  /** False until the seller accepts. */
+  verified: boolean;
+  /** Accepted, not paid, and payment is set up. */
+  canPay: boolean;
   createdAt: string;
+}
+
+/** A request as the card's owner sees it. */
+export interface SellerRequest {
+  /** `rq_...`: what `pittari check` and `pittari upload --request` take. `req_...` for an old message. */
+  id: string;
+  /** Null for an old message. */
+  cardId: string | null;
+  buyer: { name: string; email: string };
+  message: string;
+  criteria: RequestCriterion[];
+  /** Null for a message from before requests had an offer. It can't be accepted. */
+  offerUsd: number | null;
+  status:
+    | "open"
+    | "checked"
+    | "accepted"
+    | "declined"
+    | "paid"
+    | "delivered"
+    | "paid_out";
+  createdAt: string;
+  checkedAt: string | null;
+  acceptedAt: string | null;
+  declinedAt: string | null;
+  paidAt: string | null;
+  paidOutAt: string | null;
+}
+
+/** A paid request the founder still has to deliver or pay out. */
+export interface AdminSale {
+  id: string;
+  cardId: string;
+  title: string;
+  offerUsd: number;
+  buyer: { name: string; email: string };
+  seller: { email: string; name: string } | null;
+  /** Where the data is: uploads/<uploadId>/bundle.tar.zst in the bucket. */
+  uploadId: string | null;
+  paidAt: string;
+  deliveredAt: string | null;
+  paidOutAt: string | null;
+}
+
+/** An account that asked for the sessions and code it sent to be deleted. */
+export interface AdminDeletion {
+  userId: string;
+  email: string;
+  requestedAt: string;
+  uploads: number;
+}
+
+export interface AdminQueue {
+  /** Oldest payment first. */
+  sales: AdminSale[];
+  deletions: AdminDeletion[];
 }
 
 /** The cards behind a link the CLI printed, while they wait for an account. */
@@ -237,15 +332,35 @@ export interface PittariApi {
   attachCardClaim(claimToken: string): Promise<TaskCard[]>;
   /** The signed-in account's cards, newest first. */
   listMyCards(): Promise<MyCard[]>;
-  /** Delete one of the account's cards and its requests for good. */
+  /** Delete one of the account's cards and its requests for good. Refused while a buyer has paid for it and the account hasn't been paid. */
   deleteCard(cardId: string): Promise<void>;
-  /** The purchase requests sent for one of the account's cards. */
-  listCardRequests(cardId: string): Promise<CardRequest[]>;
+  /** The confirmed requests for one of the account's cards, oldest first. */
+  listCardRequests(cardId: string): Promise<SellerRequest[]>;
+  /**
+   * The owner's approval to share the task with this buyer once they have paid. Refused until
+   * Pittari has checked an upload of the task.
+   */
+  acceptRequest(requestId: string): Promise<SellerRequest>;
+  declineRequest(requestId: string): Promise<SellerRequest>;
 
-  /** No sign-in needed for these three. */
+  /** No sign-in needed for these. */
   getPublicCard(cardId: string): Promise<PublicCard>;
   getPublicProfile(profileId: string): Promise<PublicProfile>;
+  /** The buyer then gets an email with the link to their request (`/r/rqt_...`). */
   sendCardRequest(cardId: string, input: CardRequestInput): Promise<void>;
+  /** The request behind a buyer's link. Null when there is none, or nobody confirmed it in 48 hours. */
+  getBuyerRequest(token: string): Promise<BuyerRequest | null>;
+  /** Opening the link confirms the request. Safe to call every time the page opens. */
+  confirmBuyerRequest(token: string): Promise<BuyerRequest | null>;
+  /** Where to send the buyer to pay for an accepted request. */
+  startCheckout(token: string): Promise<{ url: string }>;
+  /** Finish the round trip from the "confirm your email" link (`eml_...`). */
+  confirmEmail(token: string): Promise<void>;
+
+  /** Send the signed-in account its "confirm your email" link again. */
+  sendEmailConfirmation(): Promise<User>;
+  /** Ask Pittari to delete the sessions and code the account sent. Asking twice keeps the first date. */
+  requestDataDeletion(): Promise<User>;
 
   /** Both belong to the account and are done once, before the profile opens. */
   completeTutorial(): Promise<User>;
@@ -253,7 +368,10 @@ export interface PittariApi {
   /** Ask Pittari for a custom quote for data that isn't code. Once per account. */
   requestQuote(input: QuoteRequest): Promise<User>;
 
-  /** Delete the signed-in account and everything in it for good, and sign out. */
+  /**
+   * Delete the signed-in account and everything in it for good, and sign out. Refused while a
+   * buyer has paid for one of its tasks and the account hasn't been paid.
+   */
   deleteAccount(): Promise<DeletionReceipt>;
 
   listBounties(): Promise<Bounty[]>;
@@ -261,4 +379,11 @@ export interface PittariApi {
   /** Put one of the caller's task definitions forward for this bounty. Replaces an earlier one still in review. */
   submitBountyCard(bountyId: string, cardId: string): Promise<Bounty>;
   withdrawBountySubmission(bountyId: string): Promise<Bounty>;
+
+  /** What the founder does by hand. Null for everyone else: to them the page doesn't exist. */
+  getAdminQueue(): Promise<AdminQueue | null>;
+  markSaleDelivered(requestId: string): Promise<AdminSale>;
+  markSalePaidOut(requestId: string): Promise<AdminSale>;
+  /** Delete every upload the account holds, and close its deletion request. */
+  finishDataDeletion(userId: string): Promise<void>;
 }

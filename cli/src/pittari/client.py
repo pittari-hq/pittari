@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import random
+import re
 import secrets
 import time
 import urllib.error
@@ -210,7 +211,7 @@ def load_last_upload() -> dict | None:
 # --- upload -------------------------------------------------------------------
 
 
-def _start(cfg: Config, artifact: BundleArtifact, sleep: Callable[[float], None]) -> UploadState:
+def _start(cfg: Config, artifact: BundleArtifact, sleep: Callable[[float], None], request_id: str | None = None) -> UploadState:
     api = cfg.effective_api_url
     init = _retry(
         lambda: _json_request(
@@ -221,6 +222,8 @@ def _start(cfg: Config, artifact: BundleArtifact, sleep: Callable[[float], None]
                 "sizeBytes": artifact.size_bytes,
                 "cliVersion": __version__,
                 "manifest": artifact.manifest,
+                # An upload for a buyer's request goes to the task's owner: there is no claim link to open.
+                **({"requestId": request_id} if request_id else {}),
             },
         ),
         sleep=sleep,
@@ -267,10 +270,13 @@ def upload_trace_bundle(
     *,
     on_progress: Callable[[int, int], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    request_id: str | None = None,
 ) -> dict:
     """Upload `artifact`, resuming a saved upload of the same bundle when there is one.
 
-    Returns ``{"uploadId", "listingId", "claimToken", "claimUrl"}``.
+    `request_id` names the buyer's request the upload is for. Returns ``{"uploadId", "listingId",
+    "claimToken", "claimUrl", "uploadToken"}``. The upload token reads the upload's status, and
+    Pittari's check of it, afterwards: it is never saved with the link, so don't print it.
     """
     api = cfg.effective_api_url
     require_safe_url(api, "API URL")
@@ -280,7 +286,7 @@ def upload_trace_bundle(
         clear_state(state)
         state = None
     if state is None:
-        state = _start(cfg, artifact, sleep)
+        state = _start(cfg, artifact, sleep, request_id)
 
     base = f"{api}/v1/uploads/{urllib.parse.quote(state.upload_id, safe='')}"
     if on_progress:
@@ -341,8 +347,67 @@ def upload_trace_bundle(
         "claimUrl": state.claim_url,
     }
     clear_state(state)
-    save_last_upload(result)
-    return result
+    if not artifact.manifest.get("request"):
+        save_last_upload(result)  # a request's upload has no link to open again
+    return {**result, "uploadToken": state.upload_token}
+
+
+# --- a buyer's request, and Pittari's check of an upload ------------------------------
+
+REQUEST_ID = re.compile(r"^rq_[\w-]{1,64}$")
+# Pittari's check reads every session in the upload with a model, so it takes minutes.
+VERIFY_TIMEOUT_S = 600
+VERIFY_POLL_S = 3
+VERIFY_FINISHED = ("done", "failed")
+
+
+def get_request(cfg: Config, request_id: str) -> dict:
+    """A buyer's request, by the id the seller was emailed: its title, criteria, offer and task definition."""
+    if not REQUEST_ID.match(request_id or ""):
+        raise ApiError(404, "Request not found.")
+    api = cfg.effective_api_url.rstrip("/")
+    require_safe_url(api, "the API URL")
+    found = _json_request(f"{api}/v1/requests/{urllib.parse.quote(request_id, safe='')}", "GET")
+    criteria = found.get("criteria") if isinstance(found, dict) else None
+    if not isinstance(criteria, list) or not all(isinstance(c, str) for c in criteria) or not isinstance(found.get("cardId"), str):
+        raise NetworkError("Couldn't read the request from Pittari. Try again.")
+    return found
+
+
+def get_verification(cfg: Config, upload_id: str, upload_token: str, sleep: Callable[[float], None] = time.sleep, attempts: int = 3) -> dict | None:
+    """Pittari's check of an upload as it stands: None before it starts, else its status and results."""
+    api = cfg.effective_api_url.rstrip("/")
+    require_safe_url(api, "the API URL")
+    url = f"{api}/v1/uploads/{urllib.parse.quote(upload_id, safe='')}"
+    status = _retry(lambda: _json_request(url, "GET", token=upload_token), sleep=sleep, attempts=attempts)
+    found = status.get("verification") if isinstance(status, dict) else None
+    return found if isinstance(found, dict) else None
+
+
+def wait_for_verification(
+    cfg: Config,
+    upload_id: str,
+    upload_token: str,
+    *,
+    timeout: float | None = None,
+    interval: float | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> dict | None:
+    """Wait for Pittari's check of an upload to finish and return it. None when it hasn't finished in `timeout` seconds.
+
+    Giving up here stops nothing: the check carries on at Pittari.
+    """
+    timeout = VERIFY_TIMEOUT_S if timeout is None else timeout
+    interval = VERIFY_POLL_S if interval is None else interval
+    until = clock() + timeout
+    while True:
+        found = get_verification(cfg, upload_id, upload_token, sleep=sleep)
+        if found and found.get("status") in VERIFY_FINISHED:
+            return found
+        if clock() + interval > until:
+            return None
+        sleep(interval)
 
 
 PREVIEW_PATH = "/__pittari/preview"

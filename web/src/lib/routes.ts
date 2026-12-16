@@ -15,6 +15,12 @@ export const AGREEMENTS_PATH = "/onboarding/agreements";
 export const cardPath = (cardId: string) => `/c/${cardId}`;
 /** A person's public profile. */
 export const profilePath = (profileId: string) => `/u/${profileId}`;
+/** A buyer's own page for one request. Emails link here; the token is all it takes to open. */
+export const requestPath = (token: string) => `/r/${token}`;
+/** Where the "confirm your email" link leads. */
+export const confirmEmailPath = (token: string) => `/confirm-email/${token}`;
+/** What the founder does by hand. To anyone else it doesn't exist. */
+export const ADMIN_PATH = "/admin";
 
 /**
  * Router state for START_PATH, which both creates accounts and signs people in. It opens on

@@ -2,7 +2,7 @@
 
 Pittari analyzes the work you've done with AI coding agents and gives you a quote for what it could be worth as RL tasks. For each task, the quote holds a task definition: what you asked for, which agent and model tried it, how hard it was for the model, and an estimated value range.
 
-The CLI runs on your computer and saves the result as JSON. Once pittari.com is live, you'll be able to add your task definitions to a profile where buyers can request them. Your code and your sessions are never sent to Pittari.
+The CLI runs on your computer and saves the result as JSON. Once pittari.com is live, you'll be able to add your task definitions to a profile where buyers can request them. Your code and your sessions stay on your computer unless you run `pittari upload`.
 
 This repo holds the open-source CLI, the server that stores the task definitions you choose to upload, and the web app that shows your profile.
 
@@ -35,6 +35,8 @@ pittari quote --review none --no-upload
 | `pittari` | Get your quote, then ask whether to add the task definitions to your profile |
 | `pittari quote` | The same. `--limit 10` keeps up to 10 task definitions. `--no-upload` skips the upload question. `--json` prints the quote as JSON |
 | `pittari continue` | Add your saved task definitions to a profile on pittari.com |
+| `pittari check rq_…` | Check your work against a buyer's request, on your computer. Nothing goes to Pittari |
+| `pittari upload` | Send a task's sessions and code so Pittari can verify it. `--request rq_…` sends the task a buyer asked for |
 | `pittari scan` | List the tools and projects found. Uploads nothing |
 | `pittari inspect` | List the largest sessions found |
 | `pittari link` | Show the link from your last upload |
@@ -73,7 +75,7 @@ The CLI uploads your task definitions to pittari.com only if you say yes. The up
 
 Each time it runs, the CLI asks pittari.com for the latest scoring rubric and the open bounties. The request includes no session data. If the request fails or the CLI can't read the reply, it uses its bundled rubric and no bounties.
 
-A task definition from the CLI is marked "Self-reported". Each one includes a fingerprint of its session, which can't be turned back into the session. A future "Verified" mark will require you to choose to upload the session and its code so Pittari can check the result again.
+A task definition from the CLI is marked "Self-reported". Each one includes a fingerprint of its session, which can't be turned back into the session. To get the "Verified" mark, run `pittari upload`: it sends the session and its code so Pittari can score them itself. An upload stays private. A buyer gets it only if you accept their offer and they pay.
 
 ## Supported tools
 

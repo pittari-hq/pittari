@@ -334,19 +334,24 @@ export function Dialog({
   );
 }
 
-/** Asks before deleting something for good. `disabled` holds the button back until it's confirmed. */
-export function ConfirmDelete({
+/**
+ * Asks before doing something that can't be taken back. `disabled` holds the button back until
+ * it's confirmed. What `onConfirm` throws is shown, and the dialog stays open.
+ */
+export function Confirm({
   title,
   confirm,
+  variant = "primary",
   disabled,
-  onDelete,
+  onConfirm,
   onClose,
   children,
 }: {
   title: string;
   confirm: string;
+  variant?: "primary" | "danger";
   disabled?: boolean;
-  onDelete: () => Promise<void>;
+  onConfirm: () => Promise<void>;
   onClose: () => void;
   children?: ReactNode;
 }) {
@@ -362,7 +367,7 @@ export function ConfirmDelete({
           if (disabled || busy) return;
           setBusy(true);
           setError(null);
-          onDelete().catch((err) => {
+          onConfirm().catch((err) => {
             setError(errorMessage(err));
             setBusy(false);
           });
@@ -376,7 +381,7 @@ export function ConfirmDelete({
           </Button>
           <Button
             type="submit"
-            variant="danger"
+            variant={variant}
             full
             busy={busy}
             disabled={disabled}
@@ -387,6 +392,21 @@ export function ConfirmDelete({
       </form>
     </Dialog>
   );
+}
+
+/** Asks before deleting something for good. `disabled` holds the button back until it's confirmed. */
+export function ConfirmDelete({
+  onDelete,
+  ...rest
+}: {
+  title: string;
+  confirm: string;
+  disabled?: boolean;
+  onDelete: () => Promise<void>;
+  onClose: () => void;
+  children?: ReactNode;
+}) {
+  return <Confirm variant="danger" onConfirm={onDelete} {...rest} />;
 }
 
 export function Loading() {

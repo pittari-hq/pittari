@@ -8,9 +8,11 @@ import {
 } from "react-router-dom";
 import { MotionConfig } from "framer-motion";
 import { AuthProvider } from "./context/AuthContext";
+import { AdminPage } from "./pages/AdminPage";
 import { AgreementsPage } from "./pages/AgreementsPage";
 import { CardPage } from "./pages/CardPage";
 import { ClaimPage } from "./pages/ClaimPage";
+import { ConfirmEmailPage } from "./pages/ConfirmEmailPage";
 import { HowItWorksPage } from "./pages/HowItWorksPage";
 import { BountyPage } from "./pages/BountyPage";
 import { HomePage } from "./pages/HomePage";
@@ -18,17 +20,21 @@ import { PrivacyPage } from "./pages/PrivacyPage";
 import { FaqPage } from "./pages/FaqPage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { QuotePage } from "./pages/QuotePage";
+import { RequestPage } from "./pages/RequestPage";
 import { DeletedPage, SettingsPage } from "./pages/SettingsPage";
 import { UsernamePage } from "./pages/UsernamePage";
 import { GoogleCallbackPage, StartPage } from "./pages/StartPage";
 import {
+  ADMIN_PATH,
   AGREEMENTS_PATH,
   cardPath,
+  confirmEmailPath,
   FAQ_PATH,
   HOW_IT_WORKS_PATH,
   PRIVACY_PATH,
   profilePath,
   QUOTE_PATH,
+  requestPath,
   START_PATH,
   USERNAME_PATH,
 } from "./lib/routes";
@@ -57,6 +63,12 @@ export function AppRoutes() {
           />
           <Route path="/claim/:token" element={<ClaimPage />} />
           <Route path={cardPath(":id")} element={<CardPage />} />
+          <Route path={requestPath(":token")} element={<RequestPage />} />
+          <Route
+            path={confirmEmailPath(":token")}
+            element={<ConfirmEmailPage />}
+          />
+          <Route path={ADMIN_PATH} element={<AdminPage />} />
           <Route path={profilePath(":profileId")} element={<ProfilePage />} />
           <Route path={USERNAME_PATH} element={<UsernamePage />} />
           <Route path={HOW_IT_WORKS_PATH} element={<HowItWorksPage />} />

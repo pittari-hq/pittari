@@ -1,7 +1,7 @@
 /** Task definitions in DynamoDB, in the same table as accounts and uploads. An item's `id` says what it is. */
-import { DynamoDBClient, TransactionCanceledException } from "@aws-sdk/client-dynamodb";
-import { DynamoDBDocumentClient, GetCommand, PutCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
-import type { CardRequest, CardStorage, StoredCard, TaskCard } from "./cards.ts";
+import { ConditionalCheckFailedException, DynamoDBClient, TransactionCanceledException } from "@aws-sdk/client-dynamodb";
+import { DynamoDBDocumentClient, GetCommand, PutCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import type { CardStorage, StoredCard, TaskCard } from "./cards.ts";
 
 /** DynamoDB deletes an item some time after the second in its `expiresAt`. */
 const seconds = (at: Date) => Math.floor(at.getTime() / 1000);
@@ -11,7 +11,7 @@ const cardKey = (cardId: string) => `card#${cardId}`;
 const requestsKey = (cardId: string) => `cardrequests#${cardId}`;
 
 /** `cards` and `requests` are spelled this way in every write, in case DynamoDB ever reserves the words. */
-const NAMES = { "#card": "card", "#cards": "cards", "#requests": "requests" };
+const NAMES = { "#card": "card", "#cards": "cards", "#requests": "requests", "#ids": "ids" };
 const names = (...used: (keyof typeof NAMES)[]) => Object.fromEntries(used.map((name) => [name, NAMES[name]]));
 
 /** Which writes of a transaction were refused by their own condition. None when it failed some other way. */
@@ -149,8 +149,8 @@ export function cardStorage(options: { table: string; dynamo?: DynamoDBClient })
                 Update: {
                   TableName,
                   Key: { id: requestsKey(id) },
-                  UpdateExpression: "SET expiresAt = :now REMOVE #requests",
-                  ExpressionAttributeNames: names("#requests"),
+                  UpdateExpression: "SET expiresAt = :now REMOVE #requests, #ids",
+                  ExpressionAttributeNames: names("#requests", "#ids"),
                   ExpressionAttributeValues: gone,
                 },
               },
@@ -174,44 +174,41 @@ export function cardStorage(options: { table: string; dynamo?: DynamoDBClient })
       }
     },
 
-    async addRequest(cardId, request, most) {
+    async setVerified(card, userId) {
       try {
-        // Counted on the card in the same step, so two requests at once can't both slip under the cap.
         await db.send(
-          new TransactWriteCommand({
-            TransactItems: [
-              {
-                Update: {
-                  TableName,
-                  Key: { id: cardKey(cardId) },
-                  UpdateExpression: "ADD requestCount :one",
-                  ConditionExpression: "attribute_exists(ownerId) AND (attribute_not_exists(requestCount) OR requestCount < :most)",
-                  ExpressionAttributeValues: { ":one": 1, ":most": most },
-                },
-              },
-              {
-                Update: {
-                  TableName,
-                  Key: { id: requestsKey(cardId) },
-                  // A card that was deleted and claimed again starts a new list, which must not expire.
-                  UpdateExpression: "SET #requests = list_append(if_not_exists(#requests, :none), :new) REMOVE expiresAt",
-                  ExpressionAttributeNames: names("#requests"),
-                  ExpressionAttributeValues: { ":none": [], ":new": [request] },
-                },
-              },
-            ],
+          new UpdateCommand({
+            TableName,
+            Key: { id: cardKey(card.id) },
+            UpdateExpression: "SET #card = :card",
+            // Only the session that was checked: a task sent again since then is a different one.
+            ConditionExpression: "ownerId = :user AND #card.fingerprint = :fingerprint",
+            ExpressionAttributeNames: names("#card"),
+            ExpressionAttributeValues: { ":card": card, ":user": userId, ":fingerprint": card.fingerprint },
           }),
         );
         return true;
       } catch (err) {
-        if (refusedAt(err).length) return false;
+        if (err instanceof ConditionalCheckFailedException) return false;
         throw err;
       }
     },
 
-    async getRequests(cardId) {
-      const item = await get<{ requests?: CardRequest[] }>(requestsKey(cardId));
-      return item?.requests ?? [];
+    async clearVerified(id, userId) {
+      try {
+        await db.send(
+          new UpdateCommand({
+            TableName,
+            Key: { id: cardKey(id) },
+            UpdateExpression: "SET #card.verified = :no",
+            ConditionExpression: "ownerId = :user AND attribute_exists(#card)",
+            ExpressionAttributeNames: names("#card"),
+            ExpressionAttributeValues: { ":no": false, ":user": userId },
+          }),
+        );
+      } catch (err) {
+        if (!(err instanceof ConditionalCheckFailedException)) throw err;
+      }
     },
   };
 }

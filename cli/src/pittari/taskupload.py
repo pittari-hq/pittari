@@ -116,8 +116,13 @@ def read_code(
     folder: Path,
     with_pulls: bool,
     on_step: Callable[[str], None] = lambda _: None,
+    to_head: bool = False,
 ) -> Prepared:
-    """Read each task's commits, write its repo's history and changes into `folder`, and fetch its pull requests."""
+    """Read each task's commits, write its repo's history and changes into `folder`, and fetch its pull requests.
+
+    With `to_head`, a task's code runs up to the commit its checkout is on now: an upload for a
+    buyer's request, where work done after the session counts.
+    """
     repos: dict[str, Repo] = {}
     for t in tasks:
         s = t.session or {}
@@ -128,7 +133,7 @@ def read_code(
     for repo in prepared.repos:
         on_step(f"Reading the history of {repo.name}")
         for t in repo.tasks:
-            t.code = gitdata.task_code(repo.root, t.session.get("started_at"), t.session.get("ended_at"))
+            t.code = gitdata.task_code(repo.root, t.session.get("started_at"), t.session.get("ended_at"), to_head=to_head)
         refs = {t.id: t.code.end for t in repo.tasks if t.code.end}
         if refs:
             path = folder / "code" / repo.fingerprint / "history.bundle"
@@ -153,10 +158,12 @@ def files(prepared: Prepared, folder: Path) -> dict[str, Path]:
     """Every file to add to the bundle, by its path there. Writes the definitions and pull requests into `folder`."""
     out: dict[str, Path] = {}
     for t in prepared.tasks:
-        path = folder / "task-definitions" / f"{t.id}.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(t.card, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        out[f"task-definitions/{t.id}.json"] = path
+        # A stand-in made from a buyer's request, for a definition no longer saved here, isn't a definition to send.
+        if not cards.problems(t.card):
+            path = folder / "task-definitions" / f"{t.id}.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(t.card, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            out[f"task-definitions/{t.id}.json"] = path
         if t.pulls:
             path = folder / "pulls" / f"{t.id}.json"
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -170,8 +177,11 @@ def files(prepared: Prepared, folder: Path) -> dict[str, Path]:
     return out
 
 
-def manifest(prepared: Prepared) -> dict:
-    """What the manifest says about the tasks: ids, commits and counts. No text from sessions or code."""
+def manifest(prepared: Prepared, request: str | None = None) -> dict:
+    """What the manifest says about the tasks: ids, commits and counts. No text from sessions or code.
+
+    `request` is the id of the buyer's request the upload is for, when it is for one.
+    """
     repo_of = {id(t): r for r in prepared.repos for t in r.tasks}
     rows = []
     for t in prepared.tasks:
@@ -193,6 +203,7 @@ def manifest(prepared: Prepared) -> dict:
             }
         )
     return {
+        **({"request": request} if request else {}),
         "tasks": rows,
         "code": [
             {

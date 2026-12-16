@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node --watch --watch-preserve-output src/main.ts",
+    "local": "node local/main.ts",
     "github-app": "node src/setup.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
@@ -22,6 +23,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/client-lambda": "^3.1191.0",
     "@aws-sdk/client-s3": "^3.1189.0",
     "@aws-sdk/client-ssm": "^3.1189.0",
     "@aws-sdk/lib-dynamodb": "^3.1189.0",

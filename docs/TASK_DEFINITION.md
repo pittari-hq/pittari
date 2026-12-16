@@ -87,7 +87,7 @@ In code and in the API paths a task definition is still called a card, its first
 | `estimate` | Whole dollars, `lowUsd` <= `highUsd`. Shown as "Estimated value", always as a range. Never a promise. |
 | `bounty` | Only on a task that matched a bounty: its `id`, and its `title` (1 to 60 characters) as it was that day. See [Bounties](#bounties). |
 | `fingerprint` | 64 hex characters: a SHA-256 of the session the definition came from. It can't be turned back into the session. It lets a later check confirm the session handed over is the one the definition was made from. |
-| `verified` | Always `false` from the CLI. The server stores `false` whatever is sent. Only a check on Pittari's side can make it `true`. Shown as "Self-reported" while false and "Verified" when true. |
+| `verified` | Always `false` from the CLI. The server stores `false` whatever the CLI sends. Only Pittari's check of an upload makes it `true`. Shown as "Self-reported" while false and "Verified" when true. |
 | `reviewedBy` | The agent on the person's machine that wrote the title, summary and acceptance criteria and reviewed the session, or `rules` when none was used. |
 
 ## Scores
@@ -198,8 +198,12 @@ Three steps, kept apart:
 3. **Scores** are arithmetic on the rubric answers. The same answers and rubric always give the same result.
 
 A definition from the CLI is the person's own claim, so it is marked "Self-reported". To be marked
-"Verified", the person uploads the session and code the definition came from. Pittari checks that
-they match the definition's `fingerprint`, runs the same three steps itself, and compares the result.
+"Verified", the person runs `pittari upload`, which sends the session and code the definition came
+from. Pittari checks that the session matches the definition's `fingerprint` and runs the same three
+steps itself, with its own reviewer. The definition then carries Pittari's `work`, `scores`, `rubric`,
+`counts` and `estimate`, with `reviewedBy` set to `pittari`. Its title, summary and acceptance
+criteria stay as the person wrote them. Sending the definition again from the CLI makes it
+"Self-reported" again until the next upload.
 
 ## How it looks
 

@@ -446,6 +446,15 @@ def forget(folder: Path, keep: int = 0) -> None:
         path.unlink(missing_ok=True)
 
 
+def ask(reviewer: str, text: str) -> str | None:
+    """Put one question to an installed agent and return its reply, or None when it gave none.
+
+    The agent runs with its tools off, in an empty folder made for this one question.
+    """
+    with tempfile.TemporaryDirectory(prefix=WORKDIR_PREFIX) as cwd:
+        return REVIEWERS[reviewer][1](text, cwd)
+
+
 def review(o: Outline, reviewer: str = RULES, rub: R.Rubric | None = None, remembered: Path | None = None) -> Review:
     """Answer the questions for one session. Falls back to rules when the agent gives nothing usable.
 
@@ -457,9 +466,7 @@ def review(o: Outline, reviewer: str = RULES, rub: R.Rubric | None = None, remem
         saved = _remembered(remembered, reviewer, text) if remembered else None
         if saved and (reply := _recall(saved)) and (answered := parse(reply, len(o.prompts) - 1, reviewer, asked(rub))):
             return answered
-        ask = REVIEWERS[reviewer][1]
-        with tempfile.TemporaryDirectory(prefix=WORKDIR_PREFIX) as cwd:
-            reply = ask(text, cwd)
+        reply = ask(reviewer, text)
         if reply and (answered := parse(reply, len(o.prompts) - 1, reviewer, asked(rub))):
             if saved:
                 _remember(saved, reply)  # only a reply that could be used

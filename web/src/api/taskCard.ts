@@ -185,7 +185,7 @@ export function readTaskCard(raw: unknown): TaskCard {
       },
     }),
     fingerprint,
-    // Only a check on Pittari's side can make it true, whatever is sent.
+    // This reads what the CLI made, and only a check on Pittari's side makes a card verified.
     verified: false,
     reviewedBy: card.text("reviewedBy", 1, 80),
     cliVersion: card.text("cliVersion", 1, 40),
@@ -199,4 +199,12 @@ export function readTaskCards(body: unknown): TaskCard[] {
   if (!Array.isArray(cards) || cards.length < 1 || cards.length > MAX_CARDS)
     throw new Error(`Send 1 to ${MAX_CARDS} task definitions.`);
   return cards.map(readTaskCard);
+}
+
+/**
+ * A card as Pittari's own server sent it. The server is the one place that can say a card is
+ * verified, so its word is kept here, and only a plain `true` counts.
+ */
+export function servedCard<T extends TaskCard>(card: T): T {
+  return { ...card, verified: card.verified === true };
 }

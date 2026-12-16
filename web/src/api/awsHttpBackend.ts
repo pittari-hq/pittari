@@ -1,7 +1,10 @@
+import { servedCard } from "./taskCard";
 import type {
+  AdminQueue,
+  AdminSale,
   Bounty,
+  BuyerRequest,
   CardClaim,
-  CardRequest,
   CardRequestInput,
   DeletionReceipt,
   MyCard,
@@ -10,6 +13,7 @@ import type {
   PublicProfile,
   QuoteRequest,
   PittariApi,
+  SellerRequest,
   TaskCard,
   User,
 } from "./types";
@@ -182,8 +186,18 @@ export class AwsHttpBackend implements PittariApi {
     return cards;
   }
 
+  /** The answer, or null when the server says there is nothing at this address. */
+  private async found<T>(path: string, init?: RequestInit): Promise<T | null> {
+    try {
+      return await this.request<T>(path, init);
+    } catch (err) {
+      if (err instanceof HttpError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
   async listMyCards(): Promise<MyCard[]> {
-    return this.request<MyCard[]>("/v1/cards");
+    return (await this.request<MyCard[]>("/v1/cards")).map(servedCard);
   }
 
   async deleteCard(cardId: string): Promise<void> {
@@ -192,22 +206,77 @@ export class AwsHttpBackend implements PittariApi {
     });
   }
 
-  async listCardRequests(cardId: string): Promise<CardRequest[]> {
-    return this.request<CardRequest[]>(
+  async listCardRequests(cardId: string): Promise<SellerRequest[]> {
+    return this.request<SellerRequest[]>(
       `/v1/cards/${encodeURIComponent(cardId)}/requests`,
     );
   }
 
-  async getPublicCard(cardId: string): Promise<PublicCard> {
-    return this.request<PublicCard>(
-      `/v1/public/cards/${encodeURIComponent(cardId)}`,
+  async acceptRequest(requestId: string): Promise<SellerRequest> {
+    return this.request<SellerRequest>(
+      `/v1/requests/${encodeURIComponent(requestId)}/accept`,
+      { method: "POST" },
     );
   }
 
+  async declineRequest(requestId: string): Promise<SellerRequest> {
+    return this.request<SellerRequest>(
+      `/v1/requests/${encodeURIComponent(requestId)}/decline`,
+      { method: "POST" },
+    );
+  }
+
+  async getPublicCard(cardId: string): Promise<PublicCard> {
+    const found = await this.request<PublicCard>(
+      `/v1/public/cards/${encodeURIComponent(cardId)}`,
+    );
+    return { ...found, card: servedCard(found.card) };
+  }
+
   async getPublicProfile(profileId: string): Promise<PublicProfile> {
-    return this.request<PublicProfile>(
+    const profile = await this.request<PublicProfile>(
       `/v1/public/profiles/${encodeURIComponent(profileId)}`,
     );
+    return { ...profile, cards: profile.cards.map(servedCard) };
+  }
+
+  async getBuyerRequest(token: string): Promise<BuyerRequest | null> {
+    return this.found<BuyerRequest>(
+      `/v1/public/requests/${encodeURIComponent(token)}`,
+    );
+  }
+
+  async confirmBuyerRequest(token: string): Promise<BuyerRequest | null> {
+    return this.found<BuyerRequest>(
+      `/v1/public/requests/${encodeURIComponent(token)}/confirm`,
+      { method: "POST" },
+    );
+  }
+
+  async startCheckout(token: string): Promise<{ url: string }> {
+    return this.request<{ url: string }>(
+      `/v1/public/requests/${encodeURIComponent(token)}/checkout`,
+      { method: "POST" },
+    );
+  }
+
+  async confirmEmail(token: string): Promise<void> {
+    await this.request("/v1/auth/confirm-email", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    });
+  }
+
+  async sendEmailConfirmation(): Promise<User> {
+    return this.request<User>("/v1/account/email-confirmation", {
+      method: "POST",
+    });
+  }
+
+  async requestDataDeletion(): Promise<User> {
+    return this.request<User>("/v1/account/deletion-requests", {
+      method: "POST",
+    });
   }
 
   async sendCardRequest(
@@ -270,6 +339,31 @@ export class AwsHttpBackend implements PittariApi {
     return this.request<Bounty>(
       `/v1/bounties/${encodeURIComponent(bountyId)}/submission`,
       { method: "DELETE" },
+    );
+  }
+
+  async getAdminQueue(): Promise<AdminQueue | null> {
+    return this.found<AdminQueue>("/v1/admin/queue");
+  }
+
+  async markSaleDelivered(requestId: string): Promise<AdminSale> {
+    return this.request<AdminSale>(
+      `/v1/admin/requests/${encodeURIComponent(requestId)}/delivered`,
+      { method: "POST" },
+    );
+  }
+
+  async markSalePaidOut(requestId: string): Promise<AdminSale> {
+    return this.request<AdminSale>(
+      `/v1/admin/requests/${encodeURIComponent(requestId)}/paid-out`,
+      { method: "POST" },
+    );
+  }
+
+  async finishDataDeletion(userId: string): Promise<void> {
+    await this.request(
+      `/v1/admin/deletions/${encodeURIComponent(userId)}/done`,
+      { method: "POST" },
     );
   }
 }

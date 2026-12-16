@@ -24,8 +24,15 @@ if (
   window.location.replace("/");
 }
 
-export const api: PittariApi = IS_MOCK_MODE
-  ? new MockBackend(previewUrl)
-  : new AwsHttpBackend(baseUrl);
+const mock = IS_MOCK_MODE ? new MockBackend(previewUrl) : null;
+
+export const api: PittariApi = mock ?? new AwsHttpBackend(baseUrl);
+
+/**
+ * The demo's stand-ins for what happens outside the browser: opening an emailed link, and
+ * Pittari's check of an upload. Only on the mock backend, which is development and tests unless a
+ * build asks for it; null whenever the app talks to the real server.
+ */
+export const demo: MockBackend | null = mock;
 
 export * from "./types";

@@ -23,6 +23,8 @@ const usernameKey = (username: string) => `username#${username}`;
 const sessionKey = (tokenHash: string) => `session#${tokenHash}`;
 const tripKey = (stateHash: string) => `trip#${stateHash}`;
 export const claimKey = (claimTokenHash: string) => `claim#${claimTokenHash}`;
+const confirmationKey = (tokenHash: string) => `emailconfirm#${tokenHash}`;
+const queueKey = (queue: string) => `queue#${queue}`;
 
 /** True when the write was refused by one of its own conditions, and not by a fault. */
 function refused(err: unknown): boolean {
@@ -44,10 +46,16 @@ export function accountStorage(options: { table: string; dynamo?: DynamoDBClient
     return (Item as T | undefined) ?? null;
   }
 
+  /** A deleted account leaves an empty item behind until DynamoDB clears it. */
+  async function getUser(id: string): Promise<UserRecord | null> {
+    const user = await get<UserRecord>(id);
+    return user?.email ? user : null;
+  }
+
   /** Email addresses and Google accounts each have an item that names their account. */
   async function follow(id: string): Promise<UserRecord | null> {
-    const pointer = await get<{ userId: string }>(id);
-    return pointer && get<UserRecord>(pointer.userId);
+    const pointer = await get<{ userId?: string }>(id);
+    return pointer?.userId ? getUser(pointer.userId) : null;
   }
 
   async function updateUser(userId: string, change: Partial<UpdateCommandInput>): Promise<UserRecord> {
@@ -63,8 +71,9 @@ export function accountStorage(options: { table: string; dynamo?: DynamoDBClient
     return Attributes as UserRecord;
   }
 
+  // A deleted account's pointers are emptied, not removed, so an empty one may be taken again.
   const pointTo = (id: string, userId: string) => ({
-    Put: { TableName, Item: { id, userId }, ConditionExpression: "attribute_not_exists(id)" },
+    Put: { TableName, Item: { id, userId }, ConditionExpression: "attribute_not_exists(userId)" },
   });
 
   return {
@@ -136,10 +145,10 @@ export function accountStorage(options: { table: string; dynamo?: DynamoDBClient
         if (refused(err)) return null;
         throw err;
       }
-      return get<UserRecord>(userId);
+      return getUser(userId);
     },
 
-    getUser: (id) => get<UserRecord>(id),
+    getUser,
     findByEmail: (email) => follow(emailKey(email)),
     findByGoogle: (sub) => follow(googleKey(sub)),
     findByProfile: (profileId) => follow(profileKey(profileId)),
@@ -166,7 +175,7 @@ export function accountStorage(options: { table: string; dynamo?: DynamoDBClient
         // Another request gave it one a moment ago, and that one stays.
         if (!refused(err)) throw err;
       }
-      return (await get<UserRecord>(userId))!;
+      return (await getUser(userId))!;
     },
 
     async switchToGoogle(user, sub) {
@@ -186,7 +195,7 @@ export function accountStorage(options: { table: string; dynamo?: DynamoDBClient
           ],
         }),
       );
-      return (await get<UserRecord>(user.id))!;
+      return (await getUser(user.id))!;
     },
 
     completeTutorial: (userId, at) =>
@@ -299,6 +308,102 @@ export function accountStorage(options: { table: string; dynamo?: DynamoDBClient
         if (refused(err)) return false;
         throw err;
       }
+    },
+
+    async saveEmailConfirmation(tokenHash, userId, expiresAt) {
+      await db.send(
+        new PutCommand({ TableName, Item: { id: confirmationKey(tokenHash), userId, expiresAt: seconds(expiresAt) } }),
+      );
+    },
+
+    async takeEmailConfirmation(tokenHash, now) {
+      try {
+        const { Attributes } = await db.send(
+          new UpdateCommand({
+            TableName,
+            Key: { id: confirmationKey(tokenHash) },
+            UpdateExpression: "SET used = :yes",
+            ConditionExpression: "attribute_exists(id) AND attribute_not_exists(used) AND expiresAt > :now",
+            ExpressionAttributeValues: { ":yes": true, ":now": seconds(now) },
+            ReturnValues: "ALL_NEW",
+          }),
+        );
+        return (Attributes as { userId: string }).userId;
+      } catch (err) {
+        if (refused(err)) return null;
+        throw err;
+      }
+    },
+
+    confirmEmail: (userId, at) =>
+      updateUser(userId, {
+        UpdateExpression: "SET emailConfirmedAt = if_not_exists(emailConfirmedAt, :at)",
+        ExpressionAttributeValues: { ":at": at.toISOString() },
+      }),
+
+    async requestDeletion(userId, at) {
+      try {
+        return await updateUser(userId, {
+          UpdateExpression: "SET deletionRequestedAt = :at REMOVE deletionDoneAt",
+          // An open request keeps its date, which is what the 30 days are counted from.
+          ConditionExpression:
+            "attribute_exists(id) AND (attribute_not_exists(deletionRequestedAt) OR attribute_exists(deletionDoneAt))",
+          ExpressionAttributeValues: { ":at": at.toISOString() },
+        });
+      } catch (err) {
+        if (!refused(err)) throw err;
+        return (await getUser(userId))!;
+      }
+    },
+
+    finishDeletion: (userId, at) =>
+      updateUser(userId, {
+        UpdateExpression: "SET deletionDoneAt = :at REMOVE uploads",
+        ExpressionAttributeValues: { ":at": at.toISOString() },
+      }),
+
+    async deleteUser(user, at) {
+      const expiresAt = seconds(at);
+      // The server has no permission to delete, so each item is replaced by an empty one that expires now.
+      const empty = (id: string) => ({ Put: { TableName, Item: { id, expiresAt } } });
+      await db.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            empty(user.id),
+            empty(emailKey(user.email)),
+            ...(user.username ? [empty(usernameKey(user.username))] : []),
+            ...(user.googleSub ? [empty(googleKey(user.googleSub))] : []),
+            ...(user.profileId ? [empty(profileKey(user.profileId))] : []),
+          ],
+        }),
+      );
+    },
+
+    async queueAdd(queue, id) {
+      await db.send(
+        new UpdateCommand({
+          TableName,
+          Key: { id: queueKey(queue) },
+          UpdateExpression: "ADD ids :id",
+          ExpressionAttributeValues: { ":id": new Set([id]) },
+        }),
+      );
+    },
+
+    async queueRemove(queue, id) {
+      await db.send(
+        new UpdateCommand({
+          TableName,
+          Key: { id: queueKey(queue) },
+          UpdateExpression: "DELETE ids :id",
+          ExpressionAttributeValues: { ":id": new Set([id]) },
+        }),
+      );
+    },
+
+    async queueList(queue) {
+      const item = await get<{ ids?: Set<string> }>(queueKey(queue));
+      return [...(item?.ids ?? [])].sort();
     },
   };
 }

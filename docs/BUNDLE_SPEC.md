@@ -41,6 +41,8 @@ For a session that ran in a git checkout, [`cli/src/pittari/gitdata.py`](../cli/
 - **Uncommitted changes.** When the checkout is still on the task's `endCommit`, `changes.patch` holds `git diff HEAD` and the files git doesn't track or ignore, as one patch, with secrets removed. Binary files and files over 1 MB show only that they changed. When the checkout has moved on, uncommitted changes can't be told apart from later work, so they stay out.
 - **Secrets in the history.** Taking a secret out of git history means rewriting the commits that hold it and every commit after them, so the history goes as it is. Before asking, the CLI reads every version of every file up to 1 MB (256 MB in all) with the same rules as sessions and names the files with a secret. `secretsInHistory` counts them, and `historyFullyChecked` is false when the history was too large to read all of.
 
+**For a buyer's request.** `pittari upload --request rq_…` sends one task, the one the buyer asked for, and its code as it is now: `endCommit` is the commit the checkout is on, so work done after the session to meet the buyer's criteria is included, and uncommitted changes go in `changes.patch`. The manifest's `request` holds the request's id, and the file is named `request-<id>.pittari.tar.zst`.
+
 **Pull requests.** For a repo on GitHub, [`cli/src/pittari/pulls.py`](../cli/src/pittari/pulls.py) asks GitHub which pull requests hold the task's 30 newest commits, using the `gh` command and the person's own sign-in. For each of them, up to 20, `pulls/<task id>.json` holds the title, description, state, branches, commits, comments, reviews and inline review comments with their file, line and diff hunk, and authors' GitHub usernames. Secrets are removed from the text. Nothing goes through Pittari to get them. Without `gh`, signed out of it, or with `--no-pull-requests`, `pullRequestCount` is null.
 
 ## Tables
@@ -100,7 +102,7 @@ On top of the counts below, an upload's manifest lists its tasks and their code:
 }
 ```
 
-`sessionMatches` is false when the session changed after the task definition was made, for example because it was resumed. `files` in the manifest also lists the task parts, with their SHA-256 and size.
+`sessionMatches` is false when the session changed after the task definition was made, for example because it was resumed. Pittari verifies a task only when it is true. `files` in the manifest also lists the task parts, with their SHA-256 and size.
 
 ```json
 {

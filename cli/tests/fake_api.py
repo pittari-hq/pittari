@@ -26,6 +26,14 @@ class FakeApi:
         self.web_url = "https://app.example.test"
         self.rubric: dict | None = None  # served at GET /v1/rubric when set
         self.rubric_requests: list[tuple[dict, bytes]] = []  # the headers and body of each rubric request
+        self.buyer_requests: dict[str, dict] = {}  # served at GET /v1/requests/<id>
+        self.request_calls: list[str] = []  # every request id asked for
+        self.request_id: str | None = None  # the `requestId` the last upload was started with
+        # Pittari's check of the upload, as GET /v1/uploads/upl_1 reports it: a dict, a function of the
+        # finished bundle, or a list answered one per call (the last one stays, and only it may be a
+        # function). Nothing until the upload is complete.
+        self.verification = None
+        self.status_calls = 0
 
         api = self
 
@@ -63,6 +71,16 @@ class FakeApi:
                     ids = [c["id"] for c in body["cards"]]
                     self._json(201, {"claimToken": "ccl_test", "claimUrl": f"{api.web_url}/claim/ccl_test", "cardIds": ids})
                 elif self.path == "/v1/uploads":
+                    wanted = body.get("requestId")
+                    if wanted is not None:
+                        held = api.buyer_requests.get(wanted)
+                        if held is None:
+                            self._json(404, {"error": "Request not found."})
+                            return
+                        if not any(t.get("id") == held["cardId"] for t in (body.get("manifest") or {}).get("tasks") or []):
+                            self._json(400, {"error": "This upload doesn't hold the task the request is for."})
+                            return
+                    api.request_id = wanted
                     api.init_calls += 1
                     api.manifest = body.get("manifest")
                     api.parts.clear()
@@ -104,6 +122,14 @@ class FakeApi:
                     else:
                         self._json(200, api.rubric)
                     return
+                if self.path.startswith("/v1/requests/"):
+                    wanted = self.path.rsplit("/", 1)[1]
+                    api.request_calls.append(wanted)
+                    if wanted in api.buyer_requests:
+                        self._json(200, api.buyer_requests[wanted])
+                    else:
+                        self._json(404, {"error": "Request not found."})
+                    return
                 if self.path != "/v1/uploads/upl_1":
                     self._json(404, {"error": "Not found"})
                     return
@@ -113,7 +139,16 @@ class FakeApi:
                     self._json(410, {"error": "Upload expired"})
                     return
                 done = [{"partNumber": n, "etag": f'"etag-{n}"'} for n in sorted(api.parts)]
-                self._json(200, {"status": "uploading", "partSizeBytes": api.part_size, "completedParts": done})
+                status = {"status": "complete" if api.completed else "uploading", "partSizeBytes": api.part_size, "completedParts": done}
+                api.status_calls += 1
+                if api.completed is not None:
+                    found = api.verification
+                    if isinstance(found, list):
+                        found = found.pop(0) if len(found) > 1 else found[0]
+                    if callable(found):
+                        found = api.verification = found(api.completed)  # worked out once, like the real check
+                    status["verification"] = found
+                self._json(200, status)
 
             def do_PUT(self) -> None:
                 data = self._body()

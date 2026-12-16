@@ -30,7 +30,7 @@ from rich.progress import (
 from rich.table import Table
 from rich.text import Text
 
-from . import __version__, adapters, cardimage, cards, client, collector, config, packager, picker, projects, pulls, review, rubric, taskupload
+from . import __version__, adapters, cardimage, cards, client, collector, config, criteria, gitdata, packager, picker, projects, pulls, review, rubric, taskupload
 
 # The loading dots: three dots run around a braille cell, stretch into the logo's P (⠟), hold there, and run on.
 SPINNER = "pittari"
@@ -372,7 +372,7 @@ def cmd_package(args) -> int:
     return 0
 
 
-def _upload_with_progress(cfg, art: packager.BundleArtifact) -> dict:
+def _upload_with_progress(cfg, art: packager.BundleArtifact, request_id: str | None = None) -> dict:
     with Progress(
         TextColumn("Uploading"),
         BarColumn(),
@@ -384,7 +384,9 @@ def _upload_with_progress(cfg, art: packager.BundleArtifact) -> dict:
         transient=True,
     ) as progress:
         task = progress.add_task("upload", total=art.size_bytes)
-        return client.upload_trace_bundle(cfg, art, on_progress=lambda done, total: progress.update(task, completed=done, total=total))
+        return client.upload_trace_bundle(
+            cfg, art, on_progress=lambda done, total: progress.update(task, completed=done, total=total), request_id=request_id
+        )
 
 
 _REMOVED = "We remove {what} on your computer before upload."
@@ -396,9 +398,10 @@ def _secrets_line(res: collector.CollectionResult) -> str:
 
 
 def _upload_notice(host: str) -> str:
+    """Said at the point of upload: who can see it, and what the person answers for."""
     return (
-        f"Uploads go to {host}. Git history is sent as it is, so check it for secrets. "
-        "Only upload work you're authorized to share. Get written permission before uploading employer or client work."
+        f"Uploads to {host} are private to Pittari. A buyer gets yours only if you accept that buyer's offer and they pay.\n"
+        "Git history is sent as it is, so check it for secrets. Only upload work you're authorized to share."
     )
 
 
@@ -503,8 +506,13 @@ def _history_secrets(prepared: taskupload.Prepared) -> int:
     return total
 
 
-def _read_tasks(cfg, args, saved: list[dict], out: Path) -> tuple[taskupload.Prepared, packager.BundleArtifact] | None:
-    """Find each task's sessions, code and pull requests, and pack them. None when no session was found."""
+def _read_tasks(
+    cfg, args, saved: list[dict], out: Path, request_id: str | None = None
+) -> tuple[taskupload.Prepared, packager.BundleArtifact] | None:
+    """Find each task's sessions, code and pull requests, and pack them. None when no session was found.
+
+    For a buyer's request, `request_id`, the code runs up to the commit the checkout is on now.
+    """
     writer = packager.TraceBundleWriter()
     sink = taskupload.TaskSink(saved, writer, cards.saved_sessions(_tasks_dir(cfg, args)))
     folder = Path(tempfile.mkdtemp(prefix="pittari-tasks-"))
@@ -519,14 +527,14 @@ def _read_tasks(cfg, args, saved: list[dict], out: Path) -> tuple[taskupload.Pre
         res = collector.select_sessions(res, sink.keys)
         with_pulls = not args.no_pull_requests and pulls.available()
         with err.status("Reading git history", spinner=SPINNER) as status:
-            prepared = taskupload.read_code(found, folder, with_pulls, on_step=lambda text: status.update(text))
+            prepared = taskupload.read_code(found, folder, with_pulls, on_step=lambda text: status.update(text), to_head=bool(request_id))
         # A repo's files go in its history, so only projects with no repo send working files.
         roots = {r.root for r in prepared.repos}
         for p in res.projects:
             if p.get("path") in roots:
                 p["files"] = []
         extra = taskupload.files(prepared, folder)
-        _, art = _pack(res, writer, out, {p["id"] for p in res.projects}, sink.keys, extra, taskupload.manifest(prepared))
+        _, art = _pack(res, writer, out, {p["id"] for p in res.projects}, sink.keys, extra, taskupload.manifest(prepared, request_id))
         return prepared, art
     finally:
         writer.abort()
@@ -542,6 +550,17 @@ def cmd_upload(args) -> int:
     # A local preview sends nothing, so there is no server to name and no warning to give.
     host = "" if args.local_preview else urllib.parse.urlsplit(cfg.effective_api_url).netloc
     interactive = _interactive() and not args.json
+    request_id = getattr(args, "request", None)
+    if request_id and args.local_preview:
+        raise ValueError("--request can't be used with --local-preview.")
+    if request_id and args.task:
+        raise ValueError("--request already picks the task. Remove --task.")
+    # `pittari check` has already read the request, said who sees the upload, and asked.
+    req = getattr(args, "fetched", None)
+    if request_id and req is None:
+        req = _request(cfg, request_id)
+        if req is None:
+            return 1
 
     art: packager.BundleArtifact | None = None
     resumed = False
@@ -550,16 +569,21 @@ def cmd_upload(args) -> int:
         if state:
             with err.status("Checking the unfinished upload", spinner=SPINNER):
                 art = client.artifact_for(state)
-            if art:
+            if art is None:
+                client.clear_state(state)
+            elif request_id and art.manifest.get("request") != request_id:
+                art = None  # an unfinished upload of something else; it stays where it is
+            else:
                 resumed = True
                 pct = 100 * state.done_bytes // max(state.size_bytes, 1)
                 err.print(f"Continuing your unfinished upload ({pct}% already sent). Use --fresh to start over.")
-            else:
-                client.clear_state(state)
 
     keep_bundle = bool(args.out) or args.local_preview
     if art is None:
         saved = cards.load_all(_tasks_dir(cfg, args))
+        if req:
+            # The definition the buyer saw. A later quote may have replaced it here; the request still names it.
+            saved = [c for c in saved if c["id"] == req["cardId"] and c.get("fingerprint") == req.get("fingerprint")] or [_stand_in(req)]
         if args.task:
             unknown = set(args.task) - {card["id"] for card in saved}
             if unknown:
@@ -568,7 +592,7 @@ def cmd_upload(args) -> int:
         if not saved:
             err.print("Nothing to upload yet. Run [bold]pittari[/bold] to get a quote first.")
             return 1
-        asked = False
+        asked = bool(getattr(args, "asked", False))
         if interactive and not (args.yes or args.task or args.local_preview) and len(saved) > 1:
             err.print(_upload_notice(host) + "\n")
             chosen = _pick_tasks(saved, host)
@@ -577,8 +601,12 @@ def cmd_upload(args) -> int:
                 return 1
             saved, asked = [card for card in saved if card["id"] in chosen], True
 
-        out = Path(args.out).expanduser().resolve() if args.out else (cfg.out / "upload.pittari.tar.zst")
-        read = _read_tasks(cfg, args, saved, out)
+        if args.out:
+            out = Path(args.out).expanduser().resolve()
+        else:
+            # A request's bundle gets its own name, so it never replaces an unfinished upload's.
+            out = cfg.out / (f"request-{request_id}.pittari.tar.zst" if request_id else "upload.pittari.tar.zst")
+        read = _read_tasks(cfg, args, saved, out, request_id)
         if read is None:
             err.print("Nothing was uploaded.")
             return 1
@@ -591,7 +619,8 @@ def cmd_upload(args) -> int:
         if not args.local_preview and not args.yes and (secrets or not asked):
             if not interactive:
                 _discard(art, keep_bundle)
-                err.print("[red]Upload stopped.[/red] Run `pittari upload --yes` to skip the question.")
+                again = f"pittari upload --request {request_id} --yes" if request_id else "pittari upload --yes"
+                err.print(f"[red]Upload stopped.[/red] Run `{again}` to skip the question.")
                 return 1
             if not asked:
                 err.print(_upload_notice(host))
@@ -602,25 +631,37 @@ def cmd_upload(args) -> int:
                 err.print(f"Upload canceled. Nothing was sent.{kept}")
                 return 1
 
+    # What the bundle says it is for: an upload that is being continued may be a request's.
+    request_id = art.manifest.get("request") or None
+    if request_id and req is None:
+        req = _request(cfg, request_id)  # for its title and criteria; the upload goes on without them
+    again = f"pittari upload --request {request_id}" if request_id else "pittari upload"
     if args.local_preview:
         resp = client.create_local_preview_claim(cfg, art)
     else:
         try:
-            resp = _upload_with_progress(cfg, art)
+            resp = _upload_with_progress(cfg, art, request_id)
         except KeyboardInterrupt:
-            err.print("\nUpload paused. Run [bold]pittari upload[/bold] again to continue where it stopped.")
+            err.print(f"\nUpload paused. Run [bold]{again}[/bold] again to continue where it stopped.")
             return 130
         except (client.ApiError, client.NetworkError) as e:
             err.print(f"[red]Upload stopped:[/red] {escape(str(e))}")
-            err.print("Run [bold]pittari upload[/bold] again to continue where it stopped.")
+            err.print(f"Run [bold]{again}[/bold] again to continue where it stopped.")
             return 1
         if not keep_bundle:
             art.path.unlink(missing_ok=True)
 
-    url = resp["claimUrl"]
+    # Reads Pittari's check of this upload. It is never printed or saved.
+    token = resp.pop("uploadToken", None)
     count = len(art.manifest.get("tasks") or [])
+    if request_id:
+        return _finish_request_upload(cfg, args, art, resp, token, req, resumed)
+
+    url = resp["claimUrl"]
     if args.json:
         result = {**resp, "bundleSha256": art.sha256, "taskCount": count, "resumed": resumed, "next": "Open claimUrl in a browser to continue setup."}
+        if not args.local_preview:
+            result["verification"] = _verification_now(cfg, resp, token)
         print(json.dumps(result, indent=2))
     else:
         _step("Link ready" if args.local_preview else f"Uploaded {_definitions(count)}")
@@ -640,7 +681,282 @@ def cmd_upload(args) -> int:
             webbrowser.open(url)
         except Exception:
             pass
+    if not (args.json or args.local_preview):
+        # Pittari checks an upload once it has an owner. Whatever it has found by now is shown; nothing waits for it.
+        found = _verification_now(cfg, resp, token)
+        if found:
+            _render_verification(found, _titles(cfg, args, None), None)
     return 0
+
+
+# --- a buyer's request ---------------------------------------------------------------
+
+MARKS = {True: "[green]✓[/green]", False: "[red]✗[/red]", None: "[yellow]?[/yellow]"}
+# Pittari's check takes minutes and carries on whether or not anyone waits for it.
+STILL_VERIFYING = "[yellow]![/yellow] Still verifying [dim]· the result will be with your task definition on pittari.com[/dim]"
+
+
+def _request(cfg, request_id: str) -> dict | None:
+    """The buyer's request, or None after saying why it couldn't be read."""
+    try:
+        with err.status("Reading the request", spinner=SPINNER):
+            return client.get_request(cfg, request_id)
+    except (client.ApiError, client.NetworkError) as e:
+        err.print(f"[red]✗[/red] {escape(str(e))}", highlight=False)
+        return None
+
+
+def _stand_in(req: dict) -> dict:
+    """What a request says about its task definition: enough to find the session it was made from."""
+    return {"id": req["cardId"], "fingerprint": req.get("fingerprint"), "task": {"title": str(req.get("title") or req["cardId"])}}
+
+
+def _titles(cfg, args, req: dict | None) -> dict[str, str]:
+    """Task definition titles by id, for naming Pittari's results."""
+    titles = {card["id"]: card["task"]["title"] for card in cards.load_all(_tasks_dir(cfg, args))}
+    if req:
+        titles[req["cardId"]] = str(req.get("title") or req["cardId"])
+    return titles
+
+
+def _render_criteria(title: str | None, texts: list[str], met: list[bool | None], by: str) -> None:
+    """One row per criterion: a tick, a cross, or a question mark when the check couldn't tell."""
+    table = Table(box=box.SIMPLE_HEAD, header_style="dim", padding=(0, 1), title_justify="left")
+    if title:
+        table.title = Text(title, style="bold")
+    table.add_column("", no_wrap=True)
+    table.add_column(f"Criteria · checked by {by}", ratio=1)
+    for text, answer in zip(texts, met):
+        table.add_row(MARKS[answer], Text(text))
+    console.print()
+    console.print(table)
+    if any(answer is None for answer in met):
+        console.print("[yellow]?[/yellow] [dim]unclear[/dim]")
+
+
+def _verification_now(cfg, resp: dict, token: str | None) -> dict | None:
+    """Pittari's check of an upload as it stands, or None. Never waits, and a failure to read it is not an error."""
+    if not token or not resp.get("uploadId"):
+        return None
+    try:
+        return client.get_verification(cfg, resp["uploadId"], token, attempts=1)
+    except (client.ApiError, client.NetworkError):
+        return None
+
+
+def _render_verification(found: dict, titles: dict[str, str], texts: list[str] | None) -> bool:
+    """Pittari's result: verified or not for each task, then each criterion. True when every task was verified."""
+    status, tasks = found.get("status"), found.get("tasks")
+    tasks = [t for t in tasks if isinstance(t, dict) and isinstance(t.get("id"), str)] if isinstance(tasks, list) else []
+    if status not in client.VERIFY_FINISHED:
+        err.print(STILL_VERIFYING, highlight=False)
+        return False
+    if status == "failed" or not tasks:
+        problem = found.get("problem")
+        why = f" [dim]·[/dim] {escape(problem)}" if isinstance(problem, str) and problem else ""
+        console.print(f"[red]✗[/red] Not verified{why}", highlight=False)
+        return False
+    for t in tasks:
+        name = escape(titles.get(t["id"], t["id"]))
+        if t.get("verified") is True:
+            console.print(f"[green]✓[/green] Verified [dim]·[/dim] {name}", highlight=False)
+        else:
+            problem = t.get("problem")
+            why = f" [dim]· {escape(problem)}[/dim]" if isinstance(problem, str) and problem else ""
+            console.print(f"[red]✗[/red] Not verified [dim]·[/dim] {name}{why}", highlight=False)
+    verified = all(t.get("verified") is True for t in tasks)
+    answers = found.get("criteria")
+    if texts and isinstance(answers, list) and len(answers) == len(texts):
+        met = [a if isinstance(a, bool) else None for a in answers]
+        # A task that wasn't verified had nothing judged: a column of question marks would say no more.
+        if verified or any(a is not None for a in met):
+            _render_criteria(None, texts, met, "Pittari")
+    return verified
+
+
+def _finish_request_upload(cfg, args, art: packager.BundleArtifact, resp: dict, token: str | None, req: dict | None, resumed: bool) -> int:
+    """After a request's upload: wait for Pittari's check and show it. There is no link to open: the upload goes to the task's owner."""
+    request_id = art.manifest["request"]
+    count = len(art.manifest.get("tasks") or [])
+    if not args.json:
+        _step("Uploaded sessions and code", "private to Pittari")
+    found: dict | None = None
+    waited = "done"
+    try:
+        if token:
+            if args.json:
+                found = client.wait_for_verification(cfg, resp["uploadId"], token)
+            else:
+                with err.status("Verifying", spinner=SPINNER):
+                    found = client.wait_for_verification(cfg, resp["uploadId"], token)
+    except KeyboardInterrupt:
+        waited = "stopped"
+    except (client.ApiError, client.NetworkError):
+        waited = "unread"
+    if args.json:
+        tasks = (found or {}).get("tasks")
+        if found is None:
+            then = "Pittari is still verifying. The result will be with the task definition on pittari.com."
+        elif isinstance(tasks, list) and tasks and all(isinstance(t, dict) and t.get("verified") is True for t in tasks):
+            then = "Accept or decline the offer on pittari.com."
+        else:
+            then = "Not verified. See `verification` for why."
+        result = {
+            "uploadId": resp.get("uploadId"),
+            "listingId": resp.get("listingId"),
+            "request": request_id,
+            "bundleSha256": art.sha256,
+            "taskCount": count,
+            "resumed": resumed,
+            "verification": found,
+            "next": then,
+        }
+        print(json.dumps(result, indent=2))
+        return 0
+    if found is None:
+        # Giving up on the wait stops nothing: the check carries on at Pittari.
+        if waited == "stopped":
+            err.print()
+        err.print(STILL_VERIFYING, highlight=False)
+        return 0
+    verified = _render_verification(found, _titles(cfg, args, req), list(req["criteria"]) if req else None)
+    card_id = req["cardId"] if req else next((t.get("id") for t in art.manifest.get("tasks") or []), None)
+    page = _card_page(resp.get("claimUrl"), card_id)
+    if verified and page:
+        console.print("\n[bold]Accept or decline the offer[/bold]")
+        console.print(page, style="underline cyan", soft_wrap=True, highlight=False)
+        if args.open:
+            try:
+                webbrowser.open(page)
+            except Exception:
+                pass
+    return 0
+
+
+def _card_page(claim_url, card_id) -> str | None:
+    """The task definition's page on the site the server's links point at, where its owner answers requests."""
+    if not isinstance(claim_url, str) or not isinstance(card_id, str) or not cards._ID.match(card_id):
+        return None
+    parts = urllib.parse.urlsplit(claim_url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    return f"{parts.scheme}://{parts.netloc}/c/{card_id}"
+
+
+class _Kept:
+    """A sink that keeps the steps of the sessions handed to it: here, one task's."""
+
+    def __init__(self) -> None:
+        self.steps: dict[tuple[str, str], list[dict]] = {}
+
+    def write(self, session: dict, turns: list[dict], steps: list[dict], runs: list[dict]) -> None:
+        self.steps[(session["agent"], str(session["session_id"]))] = steps
+
+
+def _code_now(session: dict) -> criteria.Code | None:
+    """The code a judge is shown for a session's task: what changed since the session started, up to now."""
+    root = session.get("repo_root")
+    if not root:
+        return None
+    code = gitdata.task_code(root, session.get("started_at"), session.get("ended_at"), to_head=True)
+    if not code.end:
+        return None
+    return gitdata.code_view(root, code.base, code.end, gitdata.changes(root)[0])
+
+
+def _choose_judge(args) -> str | None:
+    """Which agent checks the criteria: one the person named or picked. None when there is none, after saying so.
+
+    Built-in rules read an outline's shape, not code, so they can't say whether a criterion is met.
+    """
+    if args.review != "auto":
+        picked = review.pick(args.review)
+        if picked == review.RULES:
+            raise ValueError("Built-in rules can't check criteria. Name an agent: --review " + next(iter(review.REVIEWERS)))
+        return picked
+    found = review.available()
+    if not found:
+        err.print("[red]✗[/red] No coding agent found to check with", highlight=False)
+        return None
+    if not _interactive() or args.json:
+        # Nobody to ask, and an agent is only used when named or picked.
+        err.print(f"Name the agent to check with: [bold]--review {found[0]}[/bold]", highlight=False)
+        return None
+    options = [(_display(name), f"sends an outline and your code changes to {review.PROVIDERS[name]}") for name in found]
+    options.append(("Not now", "nothing leaves your computer"))
+    title = "Choose an agent to check with"
+    notes = ("Nothing goes to Pittari.",)
+    err.print()
+    picked = picker.pick_one(err, options, title=title, notes=notes, typed=lambda: _type_a_number(options, title, notes))
+    if picked is None:
+        raise KeyboardInterrupt  # backing out of the list stops the command: no answer is not a yes
+    if picked == len(found):
+        return None
+    _step(f"Selected {options[picked][0]}")
+    return found[picked]
+
+
+def cmd_check(args) -> int:
+    cfg = _load_cfg(args)
+    cfg.include_files = False  # the session is read here, and the code comes from git
+    req = _request(cfg, args.request)
+    if req is None:
+        return 1
+    request_id, texts = req["id"] if isinstance(req.get("id"), str) else args.request, list(req["criteria"])
+    upload = f"pittari upload --request {request_id}"
+    if req.get("status") == "declined":
+        err.print("[red]✗[/red] This request was declined", highlight=False)
+        return 1
+    judge = _choose_judge(args)
+    if judge is None:
+        return 1
+
+    definitions = [c for c in cards.load_all(_tasks_dir(cfg, args)) if c["id"] == req["cardId"] and c.get("fingerprint") == req.get("fingerprint")]
+    kept = _Kept()
+    sink = taskupload.TaskSink(definitions or [_stand_in(req)], kept, cards.saved_sessions(_tasks_dir(cfg, args)))
+    _collect(cfg, args, sink=sink)
+    task = next(iter(sink.found()), None)
+    if task is None:
+        err.print("[red]✗[/red] Session not found [dim]· run this on the computer the work was done on[/dim]", highlight=False)
+        return 1
+    steps = kept.steps[(task.session["agent"], str(task.session["session_id"]))]
+    with err.status("Reading the code", spinner=SPINNER):
+        text = criteria.prompt(texts, criteria.evidence(review.outline(steps), _code_now(task.session)))
+    with err.status("Checking", spinner=SPINNER):
+        reply = review.ask(judge, text)
+    if not reply:
+        err.print(f"[red]✗[/red] No answer from {_display(judge)}", highlight=False)
+        err.print(f"[dim]To have Pittari check it:[/dim] [bold]{upload}[/bold]", highlight=False)
+        return 1
+    met = criteria.parse(reply, len(texts))
+
+    if args.json:
+        result = {
+            "request": request_id,
+            "title": req.get("title"),
+            "criteria": [{"text": t, "met": m} for t, m in zip(texts, met)],
+            "checkedBy": judge,
+            "next": f"Run `{upload}` to have Pittari verify it.",
+        }
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+    _render_criteria(str(req.get("title") or request_id), texts, met, _display(judge))
+    if not all(m is True for m in met):
+        # The buyer's criteria are about the work as it is now, so the seller is free to do more of it.
+        console.print(f"[dim]You can update your project to meet these, then check again:[/dim] [bold]pittari check {request_id}[/bold]", highlight=False)
+    if not _interactive():
+        console.print(f"\nTo verify with Pittari: [bold cyan]{upload}[/bold cyan]")
+        return 0
+    host = urllib.parse.urlsplit(cfg.effective_api_url).netloc
+    err.print()
+    err.print(_upload_notice(host) + "\n")
+    question = "Upload to verify?"
+    picked = picker.pick_one(err, [("Upload to verify", ""), ("Not now", "")], title=question, typed=lambda: 0 if _confirm(question) else 1)
+    if picked != 0:
+        err.print(f"[dim]To verify later:[/dim] [bold]{upload}[/bold]", highlight=False)
+        return 0
+    going = {"task": None, "yes": False, "fresh": False, "out": None, "local_preview": False, "open": False, "web_url": None}
+    return cmd_upload(argparse.Namespace(**{**going, **vars(args), "request": request_id, "fetched": req, "asked": True}))
 
 
 # --- task definitions ---------------------------------------------------------------
@@ -975,8 +1291,33 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=15)
     p.set_defaults(fn=cmd_inspect)
 
-    # Checking a card means sending the session and code it came from, which nothing else here does.
-    # The site can't run that check yet, so the commands for it stay out of sight.
+    p = sub.add_parser("check", help="Check your work against a buyer's request. Nothing goes to Pittari")
+    p.add_argument("request", metavar="REQUEST", help="The request's id: rq_…")
+    _add_source_flags(p)
+    p.add_argument("--review", default="auto", help=f"Agent that checks the criteria: auto, {', '.join(review.REVIEWERS)}")
+    p.add_argument("--tasks", metavar="FOLDER", help="Folder the task definitions were saved in")
+    p.add_argument("--no-pull-requests", action="store_true", help="Leave out pull requests, if you go on to upload")
+    p.add_argument("--api-url", help=argparse.SUPPRESS)
+    p.add_argument("--json", action="store_true", help="Print the result as JSON and skip the upload")
+    p.set_defaults(fn=cmd_check)
+
+    p = sub.add_parser("upload", help="Upload task definitions with their sessions, git history and pull requests, so Pittari can verify them")
+    _add_source_flags(p)
+    p.add_argument("--request", metavar="REQUEST", help="Upload the task a buyer asked for and wait for Pittari's result: rq_…")
+    p.add_argument("--task", action="append", metavar="ID", help="Upload only this task definition (repeatable)")
+    p.add_argument("--tasks", metavar="FOLDER", help="Folder the task definitions were saved in")
+    p.add_argument("--no-pull-requests", action="store_true", help="Leave out pull requests")
+    p.add_argument("--yes", "-y", action="store_true", help="Upload without asking first")
+    p.add_argument("--fresh", action="store_true", help="Ignore an unfinished upload and start over")
+    p.add_argument("--out", help="Keep the bundle at this path, even if you cancel")
+    p.add_argument("--api-url", help="Upload server to use")
+    p.add_argument("--web-url", help="Web app URL for --local-preview")
+    p.add_argument("--local-preview", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--open", action="store_true", help="Open the link in your browser")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_upload)
+
+    # Saving a bundle to disk is for looking at what an upload holds. It stays out of sight.
     if os.environ.get("PITTARI_VERIFY") == "1":
         p = sub.add_parser("package", help="Save a bundle of your sessions to disk. Uploads nothing.")
         _add_source_flags(p)
@@ -984,21 +1325,6 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--out", help="Where to write the .pittari.tar.zst bundle")
         p.add_argument("--json", action="store_true")
         p.set_defaults(fn=cmd_package)
-
-        p = sub.add_parser("upload", help="Upload task definitions with their sessions, git history and pull requests, so Pittari can check them")
-        _add_source_flags(p)
-        p.add_argument("--task", action="append", metavar="ID", help="Upload only this task definition (repeatable)")
-        p.add_argument("--tasks", metavar="FOLDER", help="Folder the task definitions were saved in")
-        p.add_argument("--no-pull-requests", action="store_true", help="Leave out pull requests")
-        p.add_argument("--yes", "-y", action="store_true", help="Upload without asking first")
-        p.add_argument("--fresh", action="store_true", help="Ignore an unfinished upload and start over")
-        p.add_argument("--out", help="Keep the bundle at this path, even if you cancel")
-        p.add_argument("--api-url", help="Upload server to use")
-        p.add_argument("--web-url", help="Web app URL for --local-preview")
-        p.add_argument("--local-preview", action="store_true", help=argparse.SUPPRESS)
-        p.add_argument("--open", action="store_true", help="Open the link in your browser")
-        p.add_argument("--json", action="store_true")
-        p.set_defaults(fn=cmd_upload)
 
     p = sub.add_parser("link", help="Show the link from your last upload")
     p.add_argument("--json", action="store_true")

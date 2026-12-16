@@ -7,7 +7,7 @@
  * Every card is checked field by field, because anyone can call this. This file holds the rules;
  * `cardStorage.ts` does the talking to DynamoDB. The card and the calls are in docs/TASK_DEFINITION.md.
  */
-import { type AccountStorage, readEmail, shownAs, signedInUser, type UserRecord } from "./accounts.ts";
+import { type AccountStorage, shownAs, signedInUser, type UserRecord } from "./accounts.ts";
 import {
   answer,
   ApiError,
@@ -21,6 +21,8 @@ import {
   type Reply,
 } from "./http.ts";
 import { LATEST_RUBRIC, MAX_BOUNTY_TITLE } from "./bounties.ts";
+import { bad, matching, part, text, whole } from "./fields.ts";
+import type { RequestStorage } from "./requests.ts";
 
 const HOUR_MS = 60 * 60 * 1000;
 export const CARD_SCHEMA = "pittari.task-definition/2";
@@ -32,23 +34,16 @@ export const MAX_CARDS_PER_CALL = 20;
 export const MAX_BODY_BYTES = 100 * 1024;
 /** Reading an account's cards takes one read each, so this also caps what a public page can cost. */
 export const MAX_CARDS_PER_ACCOUNT = 100;
-/** The requests of one card share a DynamoDB item, which holds at most 400 KB. */
-export const MAX_REQUESTS_PER_CARD = 50;
-const MAX_NAME_LENGTH = 100;
 export const MAX_CRITERIA = 12;
-const MAX_CRITERION_LENGTH = 160;
+export const MAX_CRITERION_LENGTH = 160;
 /** The most questions a rubric has, and so the most answers a card carries. */
 export const MAX_RUBRIC_ANSWERS = 64;
 const MAX_HOURS = 10_000;
 const SCORE_NAMES = ["frontierScore", "difficulty", "specClarity", "verifiability", "completeness"] as const;
-const MAX_MESSAGE_LENGTH = 1000;
-/** No real count comes near this. It keeps a made-up one from being absurd. */
-const MAX_COUNT = 1_000_000_000;
 
 /** Anyone can send cards, so each network gets a few calls an hour, and all of them together a daily total. */
 export const UPLOAD_LIMIT = { tries: 30, windowMs: HOUR_MS };
 export const TOTAL_UPLOAD_LIMIT = { tries: 50_000, windowMs: 24 * HOUR_MS };
-export const REQUEST_LIMIT = { tries: 10, windowMs: HOUR_MS };
 
 const CATEGORIES = ["feature", "bug fix", "refactor", "infrastructure", "data", "research", "other"] as const;
 
@@ -97,7 +92,7 @@ export interface TaskCard {
   bounty?: { id: string; title: string };
   /** A SHA-256 of the session the card came from. */
   fingerprint: string;
-  /** Nothing here can set it: only a check on Pittari's side may, and there is none yet. */
+  /** Nothing sent here can set it: only Pittari's own check of the uploaded work does. */
   verified: boolean;
   reviewedBy: string;
   cliVersion: string;
@@ -125,15 +120,6 @@ export interface StoredCard {
   requestCount: number;
 }
 
-/** What a buyer sent about a card. Only the card's owner ever reads it. */
-export interface CardRequest {
-  id: string;
-  name: string;
-  email: string;
-  message: string;
-  createdAt: string;
-}
-
 export interface CardStorage {
   saveClaim(claim: CardClaim): Promise<void>;
   findClaim(tokenHash: string): Promise<CardClaim | null>;
@@ -148,9 +134,13 @@ export interface CardStorage {
   getCards(ids: string[]): Promise<StoredCard[]>;
   /** Deletes the card and its requests. False when this account doesn't hold it. */
   deleteCard(id: string, userId: string, at: Date): Promise<boolean>;
-  /** False when the card is gone or already has `most` requests. */
-  addRequest(cardId: string, request: CardRequest, most: number): Promise<boolean>;
-  getRequests(cardId: string): Promise<CardRequest[]>;
+  /**
+   * Replaces a card with what Pittari's own check found. False unless this account still holds it
+   * and it still has this fingerprint: the session that was checked.
+   */
+  setVerified(card: TaskCard, userId: string): Promise<boolean>;
+  /** Takes the mark off again, for when the data it stood for is deleted. */
+  clearVerified(id: string, userId: string): Promise<void>;
 }
 
 export interface CardOptions {
@@ -159,41 +149,10 @@ export interface CardOptions {
   accounts: Pick<AccountStorage, "allow" | "getSession" | "getUser" | "addProfile" | "findByProfile">;
   /** Where claim links open, for example https://app.pittari.com. */
   webUrl: string;
+  /** A task's requests go when it does. Missing where nothing takes requests. */
+  requests?: Pick<RequestStorage, "forCard" | "get" | "drop">;
   log?: Log;
   now?: () => Date;
-}
-
-/** Says which field is wrong and what it should be. It never repeats what was sent. */
-const bad = (field: string, rule: string) => new ApiError(400, `${field} must be ${rule}.`);
-
-/** Control characters, broken characters, and the ones that change the direction text is drawn in. */
-const UNSAFE = /[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
-
-function part(value: unknown, field: string): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw bad(field, "an object");
-  return value as Record<string, unknown>;
-}
-
-function text(value: unknown, field: string, least: number, most: number): string {
-  const trimmed = typeof value === "string" ? value.trim() : null;
-  // Counted the way people count: an emoji or an accented letter is one character.
-  const length = trimmed === null ? -1 : [...trimmed].length;
-  if (trimmed === null || length < least || length > most || UNSAFE.test(trimmed)) {
-    throw bad(field, `${least} to ${most} characters of text on one line`);
-  }
-  return trimmed;
-}
-
-function matching(value: unknown, field: string, pattern: RegExp, rule: string): string {
-  if (typeof value !== "string" || !pattern.test(value)) throw bad(field, rule);
-  return value;
-}
-
-function whole(value: unknown, field: string, most = MAX_COUNT): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > most) {
-    throw bad(field, `a whole number from 0 to ${most}`);
-  }
-  return value;
 }
 
 function yesNo(value: unknown, field: string): boolean | null {
@@ -317,16 +276,6 @@ export function readCard(value: unknown, field: string): TaskCard {
   };
 }
 
-/** A buyer's message may have line breaks. Nothing else that text() refuses gets through. */
-function readMessage(value: unknown): string {
-  const message = typeof value === "string" ? value.replace(/\r\n?/g, "\n").trim() : "";
-  const length = [...message].length;
-  if (length < 1 || length > MAX_MESSAGE_LENGTH || UNSAFE.test(message.replaceAll("\n", " "))) {
-    throw new ApiError(400, `Write a message of up to ${MAX_MESSAGE_LENGTH} characters.`);
-  }
-  return message;
-}
-
 const newestFirst = (a: StoredCard, b: StoredCard) =>
   b.uploadedAt.localeCompare(a.uploadedAt) || Date.parse(b.card.createdAt) - Date.parse(a.card.createdAt);
 
@@ -432,6 +381,13 @@ export function createCardApi(options: CardOptions) {
 
   async function remove(req: ApiRequest, id: string): Promise<Reply> {
     const { ownerId } = await mine(req, id);
+    const { ids } = (await options.requests?.forCard(id)) ?? { ids: [] };
+    const requests = (await Promise.all(ids.map((rq) => options.requests!.get(rq)))).filter((r) => r !== null);
+    if (requests.some((r) => r.paidAt && !r.paidOutAt)) {
+      throw new ApiError(409, "A buyer paid for this task. Delete it once you've been paid.");
+    }
+    // A finished sale stays on record. Every other request goes with the task.
+    for (const r of requests) if (!r.paidAt) await options.requests!.drop(r, now());
     if (!(await storage.deleteCard(id, ownerId, now()))) throw new ApiError(404, "Task definition not found.");
     log({ event: "card.deleted", cardId: id, userId: ownerId });
     return ok({});
@@ -464,30 +420,6 @@ export function createCardApi(options: CardOptions) {
     });
   }
 
-  async function request(req: ApiRequest, id: string): Promise<Reply> {
-    const body = parseBody(req.body);
-    const name = typeof body.name === "string" ? body.name.trim() : "";
-    if ([...name].length < 1 || [...name].length > MAX_NAME_LENGTH || UNSAFE.test(name)) {
-      throw new ApiError(400, `Enter your name, in up to ${MAX_NAME_LENGTH} characters.`);
-    }
-    const email = readEmail(body.email);
-    const message = readMessage(body.message);
-    const at = now();
-    if (!(await accounts.allow(`card-requests network ${networkOf(req.ip)}`, REQUEST_LIMIT, at))) {
-      throw new ApiError(429, "Too many requests sent. Wait an hour, then try again.");
-    }
-    await shown(id);
-    const kept = await storage.addRequest(
-      id,
-      { id: newId("req"), name, email, message, createdAt: at.toISOString() },
-      MAX_REQUESTS_PER_CARD,
-    );
-    if (!kept) throw new ApiError(429, "You can't ask to buy this task right now.");
-    // Who asked and what they wrote stay out of the logs.
-    log({ event: "card.requested", cardId: id });
-    return { status: 201, body: {} };
-  }
-
   async function route(req: ApiRequest): Promise<Reply> {
     const { method, path } = req;
     // The questions the CLI scores with. Anyone may read them, and asking sends nothing.
@@ -509,16 +441,11 @@ export function createCardApi(options: CardOptions) {
     if (claim && method === "GET" && !claim[2]) return showClaim(claim[1]);
     if (claim && method === "POST" && claim[2]) return attach(req, claim[1]);
 
-    const card = /^\/v1\/cards\/(tc_[0-9a-f]{24})(\/requests)?$/.exec(path);
-    if (card && method === "DELETE" && !card[2]) return remove(req, card[1]);
-    if (card && method === "GET" && card[2]) {
-      await mine(req, card[1]);
-      return ok(await storage.getRequests(card[1]));
-    }
+    const card = /^\/v1\/cards\/(tc_[0-9a-f]{24})$/.exec(path);
+    if (card && method === "DELETE") return remove(req, card[1]);
 
-    const open = /^\/v1\/public\/cards\/(tc_[0-9a-f]{24})(\/requests)?$/.exec(path);
-    if (open && method === "GET" && !open[2]) return showCard(open[1]);
-    if (open && method === "POST" && open[2]) return request(req, open[1]);
+    const open = /^\/v1\/public\/cards\/(tc_[0-9a-f]{24})$/.exec(path);
+    if (open && method === "GET") return showCard(open[1]);
 
     const profile = /^\/v1\/public\/profiles\/(prf_[\w-]{1,64})$/.exec(path);
     if (profile && method === "GET") return showProfile(profile[1]);

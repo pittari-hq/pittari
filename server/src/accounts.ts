@@ -6,6 +6,7 @@
  * docs/AWS_INTEGRATION.md.
  */
 import { POLICY_VERSIONS } from "../../web/src/legal/policies.ts";
+import { compose, letters, type Mailer } from "./email.ts";
 import type { Google, GoogleIdentity, GoogleTrip } from "./google.ts";
 import {
   answer,
@@ -35,6 +36,8 @@ export const NETWORK_LIMIT = { tries: 30, windowMs: 15 * MINUTE_MS };
 export const EMAIL_LIMIT = { tries: 50, windowMs: 60 * MINUTE_MS };
 /** The sign-up form asks whether a username is free as it is typed, so this allows many more than a sign-in. */
 export const USERNAME_CHECK_LIMIT = { tries: 300, windowMs: 15 * MINUTE_MS };
+export const EMAIL_LINK_LIMIT = { tries: 3, windowMs: 60 * MINUTE_MS };
+export const EMAIL_LINK_TTL_MS = 24 * 60 * MINUTE_MS;
 
 /** 3 to 20 lowercase letters, digits and hyphens, starting with a letter or digit. */
 const USERNAME = /^[a-z0-9][a-z0-9-]{2,19}$/;
@@ -74,7 +77,18 @@ export interface UserRecord {
   profileId?: string;
   /** Ids of the task definitions this account holds. */
   cards?: Set<string>;
+  /** When whoever holds the account proved the address is theirs, by opening a link sent to it. */
+  emailConfirmedAt?: string;
+  /** When they asked for their uploaded sessions and code to be deleted, and when that was done. */
+  deletionRequestedAt?: string;
+  deletionDoneAt?: string;
 }
+
+/** Whether mail may go to this account's address. Google has checked the address of anyone it signs in. */
+export const isConfirmed = (user: UserRecord): boolean => Boolean(user.emailConfirmedAt || user.googleSub);
+
+/** Lists the founder works through by hand. Each is a set of ids in one item, since the table can't be searched. */
+export type Queue = "paid" | "deletions";
 
 export interface Session {
   userId: string;
@@ -115,6 +129,20 @@ export interface AccountStorage {
   getUploads(ids: string[]): Promise<UploadRecord[]>;
   /** Gives the upload to this account. False when another account has it. */
   claim(uploadId: string, userId: string): Promise<boolean>;
+  saveEmailConfirmation(tokenHash: string, userId: string, expiresAt: Date): Promise<void>;
+  /** Works once for each link. The account it was sent to, or null. */
+  takeEmailConfirmation(tokenHash: string, now: Date): Promise<string | null>;
+  /** Keeps the first time, if there already is one. */
+  confirmEmail(userId: string, at: Date): Promise<UserRecord>;
+  /** Keeps the first time of a request that is still open. */
+  requestDeletion(userId: string, at: Date): Promise<UserRecord>;
+  /** The account no longer holds any upload, and its request is done. */
+  finishDeletion(userId: string, at: Date): Promise<UserRecord>;
+  /** Empties the account and frees its email and username. DynamoDB clears the rest away. */
+  deleteUser(user: UserRecord, at: Date): Promise<void>;
+  queueAdd(queue: Queue, id: string): Promise<void>;
+  queueRemove(queue: Queue, id: string): Promise<void>;
+  queueList(queue: Queue): Promise<string[]>;
 }
 
 export interface AccountOptions {
@@ -127,6 +155,12 @@ export interface AccountOptions {
   passwordCost?: number;
   /** Marks an upload whose task definitions all came again in a newer one, so its files are deleted. */
   retireUpload?: (upload: UploadRecord, replacedBy: string, at: Date) => Promise<void>;
+  /** Has Pittari check an upload that just got an owner. */
+  verify?: (upload: UploadRecord) => Promise<void>;
+  /** Sends the "confirm your email" link. Without one, nobody is asked to confirm. */
+  mailer?: Mailer;
+  /** Where that link opens, for example https://app.pittari.com. */
+  webUrl?: string;
 }
 
 /**
@@ -166,7 +200,7 @@ function isCurrent(accepted: PolicyAcceptance | undefined): accepted is PolicyAc
 }
 
 /** An account as its owner sees it. The hashes and Google id never leave the server. */
-function toUser(user: UserRecord) {
+export function toUser(user: UserRecord) {
   return {
     id: user.id,
     profileId: user.profileId ?? null,
@@ -177,6 +211,12 @@ function toUser(user: UserRecord) {
     policiesAccepted: isCurrent(user.policiesAccepted) ? user.policiesAccepted : null,
     tutorialCompletedAt: user.tutorialCompletedAt ?? null,
     quoteRequestedAt: user.quoteRequestedAt ?? null,
+    emailConfirmed: isConfirmed(user),
+    // Shown until the data is gone, and again if they ask a second time.
+    deletionRequestedAt:
+      user.deletionRequestedAt && !(user.deletionDoneAt && user.deletionDoneAt >= user.deletionRequestedAt)
+        ? user.deletionRequestedAt
+        : null,
   };
 }
 
@@ -283,6 +323,42 @@ export function createAccountApi(options: AccountOptions) {
 
   const currentUser = (req: ApiRequest) => signedInUser(storage, req, now());
 
+  /** Emails a link that proves the address is theirs. A failure only means they ask again later. */
+  async function sendConfirmation(user: UserRecord): Promise<boolean> {
+    if (!options.mailer || !options.webUrl || isConfirmed(user)) return false;
+    const token = newId("eml", 32);
+    const at = now();
+    try {
+      await storage.saveEmailConfirmation(hash(token), user.id, new Date(at.getTime() + EMAIL_LINK_TTL_MS));
+      await options.mailer.send(compose(user.email, letters.confirmEmail(`${options.webUrl}/confirm-email/${token}`)));
+      return true;
+    } catch (err) {
+      log({ event: "email.failed", kind: "confirmEmail", error: String(err) });
+      return false;
+    }
+  }
+
+  async function askToConfirm(req: ApiRequest): Promise<Reply> {
+    const user = await currentUser(req);
+    if (isConfirmed(user)) return ok(toUser(user));
+    if (!(await storage.allow(`confirm-email ${user.id}`, EMAIL_LINK_LIMIT, now()))) {
+      throw new ApiError(429, "Too many emails sent. Wait an hour, then try again.");
+    }
+    if (!(await sendConfirmation(user))) throw new ApiError(502, "We couldn't email you. Try again in a minute.");
+    return ok(toUser(user));
+  }
+
+  /** Whoever opens the link has the mailbox, signed in or not. */
+  async function confirmEmail(req: ApiRequest): Promise<Reply> {
+    const { token } = parseBody(req.body);
+    await limitTries(req);
+    const userId = typeof token === "string" ? await storage.takeEmailConfirmation(hash(token), now()) : null;
+    if (!userId) throw new ApiError(400, "This link expired. Send a new one from Settings.");
+    await storage.confirmEmail(userId, now());
+    log({ event: "account.email-confirmed", userId });
+    return ok({});
+  }
+
   async function register(req: ApiRequest): Promise<Reply> {
     const body = parseBody(req.body);
     const email = readEmail(body.email);
@@ -313,6 +389,7 @@ export function createAccountApi(options: AccountOptions) {
     if (created === "username-taken") throw new ApiError(409, USERNAME_TAKEN);
     if (created !== "created") throw taken;
     log({ event: "account.created", userId: user.id, with: "password" });
+    await sendConfirmation(user);
     return signedIn(user);
   }
 
@@ -425,7 +502,10 @@ export function createAccountApi(options: AccountOptions) {
     if (!(await storage.claim(upload.id, user.id))) {
       throw new ApiError(409, "This upload already belongs to another account.");
     }
-    if (!upload.ownerId) log({ event: "upload.claimed", uploadId: upload.id, userId: user.id });
+    if (!upload.ownerId) {
+      log({ event: "upload.claimed", uploadId: upload.id, userId: user.id });
+      await options.verify?.({ ...upload, ownerId: user.id });
+    }
     const mine = await ownedBy(user, [upload.id]);
     const { kept } = newestUploads(mine);
     await retireReplaced(mine);
@@ -482,6 +562,10 @@ export function createAccountApi(options: AccountOptions) {
         return acceptPolicies(req);
       case "POST /v1/account/username":
         return chooseUsername(req);
+      case "POST /v1/account/email-confirmation":
+        return askToConfirm(req);
+      case "POST /v1/auth/confirm-email":
+        return confirmEmail(req);
       case "GET /v1/listings":
         return ok(await myListings(req));
     }

@@ -18,10 +18,11 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import scrub
+from . import criteria, scrub
 
 # Commits made a little after the session's last message still belong to it.
 GRACE = dt.timedelta(minutes=10)
@@ -52,7 +53,7 @@ class HistoryScan:
     complete: bool = True  # False when the history was too large to read all of
 
 
-def _git(root: str, *args: str, timeout: float = 60, data: bytes | None = None) -> subprocess.CompletedProcess | None:
+def _git(root: str, *args: str, timeout: float = 60, data: bytes | None = None, env: dict | None = None) -> subprocess.CompletedProcess | None:
     try:
         return subprocess.run(
             ["git", "-C", root, *args],
@@ -60,13 +61,14 @@ def _git(root: str, *args: str, timeout: float = 60, data: bytes | None = None) 
             capture_output=True,
             timeout=timeout,
             stdin=None if data is not None else subprocess.DEVNULL,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return None
 
 
-def _out(root: str, *args: str, timeout: float = 60) -> str | None:
-    r = _git(root, *args, timeout=timeout)
+def _out(root: str, *args: str, timeout: float = 60, env: dict | None = None) -> str | None:
+    r = _git(root, *args, timeout=timeout, env=env)
     return r.stdout.decode("utf-8", "replace").strip() if r and r.returncode == 0 else None
 
 
@@ -92,13 +94,17 @@ def head_at(root: str, when: dt.datetime, reflog: list[tuple[int, str]] | None =
     return _out(root, "rev-list", "-1", f"--before={ts}", "HEAD") or None
 
 
-def task_code(root: str, started: dt.datetime | None, ended: dt.datetime | None) -> TaskCode:
+def task_code(root: str, started: dt.datetime | None, ended: dt.datetime | None, to_head: bool = False) -> TaskCode:
+    """Where a task's code starts and ends. With `to_head`, it ends where the checkout is now, not where the session left it.
+
+    A buyer's request is checked against the code as it is, so work done after the session counts.
+    """
     head = _out(root, "rev-parse", "--verify", "-q", "HEAD")
     if not head:
         return TaskCode(root, None, None)
     reflog = _reflog(root)
     base = head_at(root, started, reflog) if started else None
-    end = (head_at(root, ended + GRACE, reflog) if ended else None) or head
+    end = head if to_head else ((head_at(root, ended + GRACE, reflog) if ended else None) or head)
     span = f"{base}..{end}" if base else end
     listed = _out(root, "rev-list", "--reverse", span) or ""
     commits = listed.split()[-MAX_COMMITS:]
@@ -137,8 +143,8 @@ def _ok(r: subprocess.CompletedProcess | None) -> bool:
     return bool(r) and r.returncode == 0
 
 
-def write_changes(root: str, out: Path) -> tuple[int, int]:
-    """Write what isn't committed as a patch, with secrets removed. Returns (files, secrets removed).
+def changes(root: str) -> tuple[str, int, int]:
+    """What isn't committed, as a patch with secrets removed. Returns (patch, files, secrets removed).
 
     Files git ignores stay out, and so do binary files: the patch says only that they changed.
     """
@@ -159,12 +165,72 @@ def write_changes(root: str, out: Path) -> tuple[int, int]:
             files += 1
     text = "".join(pieces)
     if not text.strip():
-        return 0, 0
+        return "", 0, 0
     found: dict[str, int] = {}
-    text = scrub.clean_text(text, found)
+    return scrub.clean_text(text, found), files, sum(found.values())
+
+
+def write_changes(root: str, out: Path) -> tuple[int, int]:
+    """Write what isn't committed as a patch, with secrets removed. Returns (files, secrets removed)."""
+    text, files, removed = changes(root)
+    if not text:
+        return 0, 0
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
-    return files, sum(found.values())
+    return files, removed
+
+
+# --- a view of the code, for judging a buyer's criteria -------------------------------
+
+# How much of a diff is read before it is cut down to what a judge is shown (`criteria.CODE_CHARS`).
+MAX_VIEW_BYTES = 2 * 1024 * 1024
+_SHA = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+
+
+def is_commit_id(value) -> bool:
+    """True for a full commit id. Anything else must never reach git as an argument."""
+    return isinstance(value, str) and bool(_SHA.match(value))
+
+
+def _head_of(root: str, args: list[str], limit: int, timeout: float = 120, env: dict | None = None) -> tuple[str, bool]:
+    """The first `limit` bytes git prints, and whether there was more. A diff can be far larger than anyone reads."""
+    try:
+        with subprocess.Popen(["git", "-C", root, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env) as proc:
+            killer = threading.Timer(timeout, proc.kill)
+            killer.start()
+            try:
+                data = proc.stdout.read(limit + 1)
+            finally:
+                killer.cancel()
+                proc.kill()
+    except (OSError, subprocess.SubprocessError):
+        return "", False
+    return data[:limit].decode("utf-8", "replace"), len(data) > limit
+
+
+def code_view(root: str, base: str | None, end: str | None, uncommitted: str = "", env: dict | None = None) -> criteria.Code | None:
+    """The code a judge is shown: the files at `end`, and what changed from `base` to `end`. Secrets are removed.
+
+    `root` is a checkout or a bare repo; nothing is checked out or changed. `base` and `end` are
+    full commit ids. With no `base`, or one the repo doesn't hold, everything at `end` counts as
+    changed. None when there is no `end`. `env` is the environment git runs in.
+    """
+    if not is_commit_id(end) or (base is not None and not is_commit_id(base)):
+        return None
+    if not _ok(_git(root, "cat-file", "-e", f"{end}^{{commit}}", env=env)):
+        return None
+    if base is None or not _ok(_git(root, "cat-file", "-e", f"{base}^{{commit}}", env=env)):
+        base = _out(root, "hash-object", "-t", "tree", os.devnull, env=env)  # the empty tree
+        if not base:
+            return None
+    listed, more = _head_of(root, ["ls-tree", "-r", "--name-only", "-z", end], MAX_VIEW_BYTES, env=env)
+    files = [name for name in listed.split("\0") if name]
+    if more:
+        files = files[:-1]  # the last name may be half of one
+    diff, more = _head_of(root, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base, end, "--"], MAX_VIEW_BYTES, env=env)
+    if more:
+        diff = diff[: diff.rfind("\n") + 1] + "[cut: the rest of the changes]\n"
+    return criteria.Code(files=files, diff=scrub.clean_text(diff), uncommitted=uncommitted)
 
 
 def scan_history(root: str, ends: list[str]) -> HistoryScan:

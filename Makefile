@@ -1,4 +1,4 @@
-.PHONY: help setup setup-cli setup-web setup-server install-cli test test-cli test-web test-server test-npm build-npm lint build-web dev-web github-app dev-server dev-github deploy-server clean
+.PHONY: help setup setup-cli setup-web setup-server install-cli test test-cli test-web test-server test-npm build-npm lint build-web dev-web github-app dev-server dev-github dev-full deploy-server clean
 
 PYTHON ?= python3
 VENV := cli/.venv
@@ -12,6 +12,7 @@ help:
 	@echo "  make dev-web      Start the Pittari web app locally (http://localhost:5173)"
 	@echo "  make github-app   Register a GitHub App for local development (once)"
 	@echo "  make dev-github   Start the web app with GitHub repo selection"
+	@echo "  make dev-full     Start the web app and the whole server on this laptop (requests, uploads, checking, payment)"
 	@echo "  make test         Run the CLI, web and server test suites"
 	@echo "  make test-cli     Run CLI unit and integration tests"
 	@echo "  make test-web     Run Web unit tests and TypeScript typecheck"
@@ -53,6 +54,14 @@ dev-github:
 	@trap 'kill 0' EXIT; \
 	(cd server && npm start --silent) & \
 	(cd web && VITE_GITHUB_API_URL=http://localhost:8787 npm run dev)
+
+# Everything on this laptop: accounts, requests, uploads, Pittari's check and a stand-in for payment.
+# Email is written to server/.local/outbox. Point the CLI at it with:
+#   PITTARI_API_URL=http://localhost:8788 PITTARI_WEB_URL=http://localhost:5173 pittari ...
+dev-full:
+	@trap 'kill 0' EXIT; \
+	(cd server && npm run --silent local) & \
+	(cd web && VITE_API_MODE=aws VITE_API_BASE_URL=http://localhost:8788 npm run dev)
 
 test: test-cli test-web test-server test-npm
 

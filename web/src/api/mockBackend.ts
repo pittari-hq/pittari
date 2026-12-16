@@ -1,12 +1,14 @@
 import { BOUNTIES } from "../data/bounties";
 import { DEMO_CARDS } from "../data/demoCards";
 import { readTaskCards, SCHEMA } from "./taskCard";
-import { USERNAME_PATTERN } from "./types";
+import { REQUEST_LIMITS, USERNAME_PATTERN } from "./types";
 import type {
+  AdminQueue,
+  AdminSale,
   Bounty,
   BountySubmission,
+  BuyerRequest,
   CardClaim,
-  CardRequest,
   CardRequestInput,
   DeletionReceipt,
   MyCard,
@@ -15,6 +17,7 @@ import type {
   PublicProfile,
   QuoteRequest,
   PittariApi,
+  SellerRequest,
   TaskCard,
   User,
 } from "./types";
@@ -39,6 +42,7 @@ function hasAccounts(raw: string | null): boolean {
 }
 
 const DEMO_GOOGLE_CODE = "demo";
+/** The made-up Google account. In the demo it is also the one account that can open /admin. */
 export const DEMO_GOOGLE_EMAIL = "demo@example.com";
 
 const CLAIM_TOKEN = /^ccl_[A-Za-z0-9_-]{6,64}$/;
@@ -63,6 +67,94 @@ export function resetMockState(): void {
   sessionStorage.removeItem("pittari_after_sign_in");
 }
 
+/** A message from before requests had criteria and an offer. */
+interface OldRequest {
+  id: string;
+  name: string;
+  email: string;
+  message: string;
+  createdAt: string;
+}
+
+/** A buyer's request, as the server keeps one. */
+interface MockRequest {
+  id: string;
+  cardId: string;
+  ownerId: string;
+  /** The task's title the day it was asked for. */
+  title: string;
+  buyer: { name: string; email: string };
+  message: string;
+  criteria: string[];
+  offerUsd: number;
+  /** What the buyer's link ends in. */
+  token: string;
+  createdAt: string;
+  confirmedAt?: string;
+  /** Pittari's check of each criterion, in order, from the upload named. */
+  checks?: { at: string; uploadId: string; results: (boolean | null)[] };
+  acceptedAt?: string;
+  declinedAt?: string;
+  paidAt?: string;
+  deliveredAt?: string;
+  paidOutAt?: string;
+}
+
+/** A request nobody confirmed is forgotten after this. The server uses the same 48 hours. */
+export const CONFIRM_TTL_MS = 48 * 60 * 60 * 1000;
+
+const sellerStatus = (r: MockRequest): SellerRequest["status"] =>
+  r.paidOutAt
+    ? "paid_out"
+    : r.deliveredAt
+      ? "delivered"
+      : r.paidAt
+        ? "paid"
+        : r.declinedAt
+          ? "declined"
+          : r.acceptedAt
+            ? "accepted"
+            : r.checks
+              ? "checked"
+              : "open";
+
+function sellerView(r: MockRequest): SellerRequest {
+  return {
+    id: r.id,
+    cardId: r.cardId,
+    buyer: r.buyer,
+    message: r.message,
+    criteria: r.criteria.map((text, i) => ({
+      text,
+      met: r.checks?.results[i] ?? null,
+    })),
+    offerUsd: r.offerUsd,
+    status: sellerStatus(r),
+    createdAt: r.confirmedAt ?? r.createdAt,
+    checkedAt: r.checks?.at ?? null,
+    acceptedAt: r.acceptedAt ?? null,
+    declinedAt: r.declinedAt ?? null,
+    paidAt: r.paidAt ?? null,
+    paidOutAt: r.paidOutAt ?? null,
+  };
+}
+
+const oldView = (r: OldRequest): SellerRequest => ({
+  id: r.id,
+  cardId: null,
+  buyer: { name: r.name, email: r.email },
+  message: r.message,
+  criteria: [],
+  offerUsd: null,
+  status: "open",
+  createdAt: r.createdAt,
+  checkedAt: null,
+  acceptedAt: null,
+  declinedAt: null,
+  paidAt: null,
+  paidOutAt: null,
+});
+
 interface MockState {
   /** `password` is null for an account that signs in with Google. */
   users: Record<string, { user: User; password: string | null }>;
@@ -74,8 +166,14 @@ interface MockState {
     string,
     { card: TaskCard; ownerId: string; uploadedAt: string }
   >;
-  /** Card id -> the purchase requests sent for it. */
-  requests: Record<string, CardRequest[]>;
+  /** Card id -> the messages sent for it before requests had criteria and an offer. */
+  requests: Record<string, OldRequest[]>;
+  /** Request id -> a buyer's request. */
+  buyRequests: Record<string, MockRequest>;
+  /** "Confirm your email" token -> the account it was sent to. */
+  emailTokens: Record<string, string>;
+  /** User id -> the ids of the uploads Pittari holds for the account. */
+  uploads: Record<string, string[]>;
   /** User id -> bounty id -> the card they submitted. */
   bountySubmissions: Record<string, Record<string, BountySubmission>>;
   /** User id -> what they told Pittari about their data. It stays in this browser. */
@@ -109,6 +207,18 @@ function demoCardsFor(claimToken: string): TaskCard[] {
 }
 
 const BAD_LINK = "This link doesn't work.";
+const NO_REQUEST = "Request not found.";
+const EXPIRED_EMAIL_LINK = "This link expired. Send a new one from Settings.";
+const PAID_TASK =
+  "A buyer paid for this task. Delete it once you've been paid.";
+const PAID_ACCOUNT =
+  "A buyer paid for one of your tasks. Delete your account once you've been paid.";
+
+/** Printed only by the dev server, where no email is sent: the link the email would have held. */
+function devLink(what: string, path: string): void {
+  if (import.meta.env.MODE === "development")
+    console.info(`[demo] ${what}: ${window.location.origin}${path}`);
+}
 const USERNAME_TAKEN = "That username is taken.";
 
 /** Score names from before they were renamed, and what each is called now. */
@@ -169,8 +279,14 @@ function upgraded(card: TaskCard): TaskCard {
 
 /** Demo data saved before usernames and before the format changed still opens. */
 function upgradeState(state: MockState): MockState {
+  state.buyRequests ??= {};
+  state.emailTokens ??= {};
+  state.uploads ??= {};
   for (const entry of Object.values(state.users)) {
     entry.user.username ??= null;
+    // An account from before addresses were confirmed counts as the server counts it.
+    entry.user.emailConfirmed ??= entry.password === null;
+    entry.user.deletionRequestedAt ??= null;
     delete (
       entry.user.policiesAccepted as { ownershipAttestation?: boolean } | null
     )?.ownershipAttestation;
@@ -237,6 +353,9 @@ export class MockBackend implements PittariApi {
       claims: {},
       cards: {},
       requests: {},
+      buyRequests: {},
+      emailTokens: {},
+      uploads: {},
       bountySubmissions: {},
       quoteRequests: {},
     };
@@ -253,7 +372,12 @@ export class MockBackend implements PittariApi {
     return found.user;
   }
 
-  private newUser(username: string | null, email: string): User {
+  /** `emailConfirmed` is true for a Google sign-in: Google has checked the address already. */
+  private newUser(
+    username: string | null,
+    email: string,
+    emailConfirmed: boolean,
+  ): User {
     return {
       id: randomId("usr"),
       profileId: randomId("p"),
@@ -263,7 +387,18 @@ export class MockBackend implements PittariApi {
       policiesAccepted: null,
       tutorialCompletedAt: null,
       quoteRequestedAt: null,
+      emailConfirmed,
+      deletionRequestedAt: null,
     };
+  }
+
+  /** What the server does by email: a link that proves the address is theirs. */
+  private mailConfirmation(state: MockState, user: User): void {
+    for (const [token, userId] of Object.entries(state.emailTokens))
+      if (userId === user.id) delete state.emailTokens[token];
+    const token = randomId("eml");
+    state.emailTokens[token] = user.id;
+    devLink("Confirm your email", `/confirm-email/${token}`);
   }
 
   async getCurrentUser(): Promise<User | null> {
@@ -316,8 +451,9 @@ export class MockBackend implements PittariApi {
     if (existing) {
       throw new Error("Try signing in with this email.");
     }
-    const user = this.newUser(username, normalized);
+    const user = this.newUser(username, normalized, false);
     state.users[user.id] = { user, password: input.password };
+    this.mailConfirmation(state, user);
     state.currentUserId = user.id;
     this.saveState(state);
     return user;
@@ -364,7 +500,7 @@ export class MockBackend implements PittariApi {
     );
     if (!match) {
       // Google gives no username. The account picks one next.
-      const user = this.newUser(null, DEMO_GOOGLE_EMAIL);
+      const user = this.newUser(null, DEMO_GOOGLE_EMAIL, true);
       // No password: this account can only be reached through Google.
       match = state.users[user.id] = { user, password: null };
     }
@@ -485,8 +621,17 @@ export class MockBackend implements PittariApi {
     return this.cardsOf(state, this.me(state).id).map((card) => ({
       ...card,
       uploadedAt: state.cards[card.id].uploadedAt,
-      requestCount: state.requests[card.id]?.length ?? 0,
+      requestCount:
+        (state.requests[card.id]?.length ?? 0) +
+        this.confirmedFor(state, card.id).length,
     }));
+  }
+
+  /** A card's confirmed requests, oldest first. */
+  private confirmedFor(state: MockState, cardId: string): MockRequest[] {
+    return Object.values(state.buyRequests)
+      .filter((r) => r.cardId === cardId && r.confirmedAt)
+      .sort((a, b) => a.confirmedAt!.localeCompare(b.confirmedAt!));
   }
 
   /** A card the signed-in account owns. Anyone else gets "not found". */
@@ -501,6 +646,10 @@ export class MockBackend implements PittariApi {
     const ownerId = state.cards[cardId].ownerId;
     delete state.cards[cardId];
     delete state.requests[cardId];
+    // A request somebody paid for outlives the card: its buyer still has a page to open.
+    for (const request of Object.values(state.buyRequests))
+      if (request.cardId === cardId && !request.paidAt)
+        delete state.buyRequests[request.id];
     const submissions = state.bountySubmissions[ownerId] ?? {};
     for (const [bountyId, submission] of Object.entries(submissions))
       if (submission.cardId === cardId) delete submissions[bountyId];
@@ -509,14 +658,82 @@ export class MockBackend implements PittariApi {
   async deleteCard(cardId: string): Promise<void> {
     const state = this.loadState();
     this.owned(state, cardId);
+    if (this.owed(state, cardId)) throw new Error(PAID_TASK);
     this.dropCard(state, cardId);
     this.saveState(state);
   }
 
-  async listCardRequests(cardId: string): Promise<CardRequest[]> {
+  /** Whether a buyer has paid for this card and its owner hasn't been paid yet. */
+  private owed(state: MockState, cardId: string): boolean {
+    return Object.values(state.buyRequests).some(
+      (r) => r.cardId === cardId && r.paidAt && !r.paidOutAt,
+    );
+  }
+
+  async listCardRequests(cardId: string): Promise<SellerRequest[]> {
     const state = this.loadState();
     this.owned(state, cardId);
-    return [...(state.requests[cardId] ?? [])].reverse();
+    return [
+      ...(state.requests[cardId] ?? []).map(oldView),
+      ...this.confirmedFor(state, cardId).map(sellerView),
+    ];
+  }
+
+  /** One of the signed-in account's own confirmed requests. */
+  private myRequest(state: MockState, requestId: string): MockRequest {
+    const request = state.buyRequests[requestId];
+    if (!request?.confirmedAt || request.ownerId !== this.me(state).id)
+      throw new Error(NO_REQUEST);
+    return request;
+  }
+
+  async acceptRequest(requestId: string): Promise<SellerRequest> {
+    const state = this.loadState();
+    const request = this.myRequest(state, requestId);
+    if (request.acceptedAt) return sellerView(request);
+    if (request.declinedAt) throw new Error("You declined this request.");
+    if (!request.checks)
+      throw new Error("Upload the task first, so Pittari can check it.");
+    request.acceptedAt = new Date().toISOString();
+    this.saveState(state);
+    return sellerView(request);
+  }
+
+  async declineRequest(requestId: string): Promise<SellerRequest> {
+    const state = this.loadState();
+    const request = this.myRequest(state, requestId);
+    if (request.declinedAt) return sellerView(request);
+    if (request.paidAt) throw new Error("This request is already paid.");
+    request.declinedAt = new Date().toISOString();
+    this.saveState(state);
+    return sellerView(request);
+  }
+
+  /**
+   * What `pittari upload --request` and Pittari's check do together, for the demo and for tests:
+   * the upload is kept, each criterion gets an answer, and the task definition becomes verified.
+   * `results` is one answer per criterion, in order; left out, every one is met.
+   */
+  async checkRequest(
+    requestId: string,
+    results?: (boolean | null)[],
+  ): Promise<void> {
+    const state = this.loadState();
+    const request = state.buyRequests[requestId];
+    const stored = request && state.cards[request.cardId];
+    if (!request?.confirmedAt || !stored || request.declinedAt)
+      throw new Error(NO_REQUEST);
+    const uploadId = randomId("up");
+    request.checks = {
+      at: new Date().toISOString(),
+      uploadId,
+      results: request.criteria.map((_, i) =>
+        results ? (results[i] ?? null) : true,
+      ),
+    };
+    (state.uploads[stored.ownerId] ??= []).push(uploadId);
+    stored.card = { ...stored.card, verified: true };
+    this.saveState(state);
   }
 
   async getPublicCard(cardId: string): Promise<PublicCard> {
@@ -548,20 +765,190 @@ export class MockBackend implements PittariApi {
     input: CardRequestInput,
   ): Promise<void> {
     const state = this.loadState();
-    if (!state.cards[cardId]) throw new Error("Task definition not found.");
+    // The same checks, in the same order and words, as the server's.
     const name = input.name.trim();
-    const email = input.email.trim();
-    const message = input.message.trim();
-    if (!name || !message || !/^\S+@\S+\.\S+$/.test(email))
-      throw new Error("Enter your name, email and a message.");
-    (state.requests[cardId] ??= []).push({
-      id: randomId("req"),
-      name,
-      email,
-      message,
-      createdAt: new Date().toISOString(),
+    if (!name || [...name].length > REQUEST_LIMITS.nameLength)
+      throw new Error(
+        `Enter your name, in up to ${REQUEST_LIMITS.nameLength} characters.`,
+      );
+    const email = input.email.trim().toLowerCase();
+    if (!/^\S+@\S+\.\S+$/.test(email))
+      throw new Error("Enter a valid email address.");
+    const criteria = Array.isArray(input.criteria)
+      ? input.criteria.map((line) => String(line).trim())
+      : [];
+    if (criteria.length < 1 || criteria.length > REQUEST_LIMITS.criteria)
+      throw new Error(
+        `List 1 to ${REQUEST_LIMITS.criteria} things the work has to meet.`,
+      );
+    criteria.forEach((line, i) => {
+      const length = [...line].length;
+      if (
+        length < 1 ||
+        length > REQUEST_LIMITS.criterionLength ||
+        /[\r\n]/.test(line)
+      )
+        throw new Error(
+          `criteria[${i}] must be 1 to ${REQUEST_LIMITS.criterionLength} characters of text on one line.`,
+        );
     });
+    const offerUsd = input.offerUsd;
+    if (
+      !Number.isInteger(offerUsd) ||
+      offerUsd < 1 ||
+      offerUsd > REQUEST_LIMITS.offerUsd
+    )
+      throw new Error(
+        `offerUsd must be a whole number of dollars from 1 to ${REQUEST_LIMITS.offerUsd}.`,
+      );
+    const message = (input.message ?? "").replace(/\r\n?/g, "\n").trim();
+    if ([...message].length > REQUEST_LIMITS.messageLength)
+      throw new Error(
+        `Write a message of up to ${REQUEST_LIMITS.messageLength} characters.`,
+      );
+    const stored = state.cards[cardId];
+    if (!stored) throw new Error("Task definition not found.");
+
+    const request: MockRequest = {
+      id: randomId("rq"),
+      cardId,
+      ownerId: stored.ownerId,
+      title: stored.card.task.title,
+      buyer: { name, email },
+      message,
+      criteria,
+      offerUsd,
+      token: randomId("rqt"),
+      createdAt: new Date().toISOString(),
+    };
+    state.buyRequests[request.id] = request;
     this.saveState(state);
+    devLink("Confirm your request", `/r/${request.token}`);
+  }
+
+  /**
+   * Where the email for the newest request for this card would have led: `/r/rqt_...`. For the
+   * demo and for tests, which have no inbox to open.
+   */
+  latestRequestPath(cardId: string): string | null {
+    const newest = Object.values(this.loadState().buyRequests)
+      .filter((r) => r.cardId === cardId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .at(-1);
+    return newest ? `/r/${newest.token}` : null;
+  }
+
+  /** The request a buyer's link is for. One nobody confirmed in time is the same as no link. */
+  private byToken(state: MockState, token: string): MockRequest | null {
+    const request = Object.values(state.buyRequests).find(
+      (r) => r.token === token,
+    );
+    const expired =
+      request &&
+      !request.confirmedAt &&
+      Date.now() - Date.parse(request.createdAt) >= CONFIRM_TTL_MS;
+    return request && !expired ? request : null;
+  }
+
+  /** What a buyer sees: what they wrote, and nothing about the work until the seller accepts. */
+  private buyerView(state: MockState, r: MockRequest): BuyerRequest {
+    const open = Boolean(r.acceptedAt);
+    const stored = state.cards[r.cardId];
+    const owner = state.users[r.ownerId]?.user;
+    const status = sellerStatus(r);
+    return {
+      title: r.title,
+      cardId: stored ? r.cardId : null,
+      seller: owner ? shownAs(owner) : "",
+      message: r.message,
+      criteria: r.criteria.map((text, i) => ({
+        text,
+        met: open ? (r.checks?.results[i] ?? null) : null,
+      })),
+      offerUsd: r.offerUsd,
+      status: !r.confirmedAt
+        ? "unconfirmed"
+        : status === "checked"
+          ? "open"
+          : status === "paid_out"
+            ? "delivered"
+            : status,
+      verified: open && stored?.card.verified === true,
+      canPay: open && !r.paidAt,
+      createdAt: r.createdAt,
+    };
+  }
+
+  async getBuyerRequest(token: string): Promise<BuyerRequest | null> {
+    const state = this.loadState();
+    const request = this.byToken(state, token);
+    return request && this.buyerView(state, request);
+  }
+
+  async confirmBuyerRequest(token: string): Promise<BuyerRequest | null> {
+    const state = this.loadState();
+    const request = this.byToken(state, token);
+    if (!request) return null;
+    if (!request.confirmedAt) {
+      // Its card was deleted while the email waited.
+      if (!state.cards[request.cardId])
+        throw new Error("You can't ask to buy this task right now.");
+      request.confirmedAt = new Date().toISOString();
+      this.saveState(state);
+    }
+    return this.buyerView(state, request);
+  }
+
+  /** The demo has no Stripe to visit: the request is paid at once, and the buyer comes straight back. */
+  async startCheckout(token: string): Promise<{ url: string }> {
+    const state = this.loadState();
+    const request = this.byToken(state, token);
+    if (!request) throw new Error(NO_REQUEST);
+    if (!request.acceptedAt || request.declinedAt)
+      throw new Error("The seller hasn't accepted this request.");
+    if (request.paidAt) throw new Error("This request is already paid.");
+    request.paidAt = new Date().toISOString();
+    this.saveState(state);
+    return { url: `${window.location.origin}/r/${token}` };
+  }
+
+  async confirmEmail(token: string): Promise<void> {
+    const state = this.loadState();
+    const entry = state.users[state.emailTokens[token] ?? ""];
+    if (!entry) throw new Error(EXPIRED_EMAIL_LINK);
+    entry.user.emailConfirmed = true;
+    delete state.emailTokens[token];
+    this.saveState(state);
+  }
+
+  async sendEmailConfirmation(): Promise<User> {
+    const state = this.loadState();
+    const user = this.me(state);
+    if (!user.emailConfirmed) {
+      this.mailConfirmation(state, user);
+      this.saveState(state);
+    }
+    return user;
+  }
+
+  /**
+   * Where the signed-in account's "confirm your email" link leads: `/confirm-email/eml_...`.
+   * For the demo and for tests, which have no inbox to open.
+   */
+  emailConfirmationPath(): string | null {
+    const state = this.loadState();
+    const token = Object.keys(state.emailTokens).find(
+      (t) => state.emailTokens[t] === state.currentUserId,
+    );
+    return token ? `/confirm-email/${token}` : null;
+  }
+
+  async requestDataDeletion(): Promise<User> {
+    const state = this.loadState();
+    const user = this.me(state);
+    user.deletionRequestedAt ??= new Date().toISOString();
+    this.saveState(state);
+    return user;
   }
 
   async completeTutorial(): Promise<User> {
@@ -602,8 +989,17 @@ export class MockBackend implements PittariApi {
   async deleteAccount(): Promise<DeletionReceipt> {
     const state = this.loadState();
     const userId = this.me(state).id;
+    if (
+      Object.values(state.buyRequests).some(
+        (r) => r.ownerId === userId && r.paidAt && !r.paidOutAt,
+      )
+    )
+      throw new Error(PAID_ACCOUNT);
     for (const [cardId, stored] of Object.entries(state.cards))
       if (stored.ownerId === userId) this.dropCard(state, cardId);
+    for (const [token, id] of Object.entries(state.emailTokens))
+      if (id === userId) delete state.emailTokens[token];
+    delete state.uploads[userId];
     for (const [token, claim] of Object.entries(state.claims))
       if (claim.ownerId === userId) delete state.claims[token];
     delete state.bountySubmissions[userId];
@@ -674,5 +1070,82 @@ export class MockBackend implements PittariApi {
     if (mine) delete mine[spec.id];
     this.saveState(state);
     return this.bountyFor(state, spec);
+  }
+
+  /** Only the demo's Google account gets in. Everyone else is told there is nothing here. */
+  private isAdmin(state: MockState): boolean {
+    const user = state.currentUserId && state.users[state.currentUserId]?.user;
+    return !!user && user.emailConfirmed && user.email === DEMO_GOOGLE_EMAIL;
+  }
+
+  private sale(state: MockState, r: MockRequest): AdminSale {
+    const seller = state.users[r.ownerId]?.user;
+    return {
+      id: r.id,
+      cardId: r.cardId,
+      title: r.title,
+      offerUsd: r.offerUsd,
+      buyer: r.buyer,
+      seller: seller ? { email: seller.email, name: shownAs(seller) } : null,
+      uploadId: r.checks?.uploadId ?? null,
+      paidAt: r.paidAt!,
+      deliveredAt: r.deliveredAt ?? null,
+      paidOutAt: r.paidOutAt ?? null,
+    };
+  }
+
+  async getAdminQueue(): Promise<AdminQueue | null> {
+    const state = this.loadState();
+    if (!this.isAdmin(state)) return null;
+    return {
+      // A sale leaves once it is delivered and paid out.
+      sales: Object.values(state.buyRequests)
+        .filter((r) => r.paidAt && !(r.deliveredAt && r.paidOutAt))
+        .sort((a, b) => a.paidAt!.localeCompare(b.paidAt!))
+        .map((r) => this.sale(state, r)),
+      deletions: Object.values(state.users)
+        .filter(({ user }) => user.deletionRequestedAt)
+        .map(({ user }) => ({
+          userId: user.id,
+          email: user.email,
+          requestedAt: user.deletionRequestedAt!,
+          uploads: state.uploads[user.id]?.length ?? 0,
+        }))
+        .sort((a, b) => a.requestedAt.localeCompare(b.requestedAt)),
+    };
+  }
+
+  /** Marks one step of a sale done. Doing it twice keeps the first date. */
+  private step(
+    requestId: string,
+    field: "deliveredAt" | "paidOutAt",
+  ): AdminSale {
+    const state = this.loadState();
+    const request = this.isAdmin(state) && state.buyRequests[requestId];
+    if (!request || !request.paidAt) throw new Error(NO_REQUEST);
+    request[field] ??= new Date().toISOString();
+    this.saveState(state);
+    return this.sale(state, request);
+  }
+
+  async markSaleDelivered(requestId: string): Promise<AdminSale> {
+    return this.step(requestId, "deliveredAt");
+  }
+
+  async markSalePaidOut(requestId: string): Promise<AdminSale> {
+    return this.step(requestId, "paidOutAt");
+  }
+
+  async finishDataDeletion(userId: string): Promise<void> {
+    const state = this.loadState();
+    const user = this.isAdmin(state) && state.users[userId]?.user;
+    if (!user || !user.deletionRequestedAt) throw new Error(NO_REQUEST);
+    delete state.uploads[userId];
+    // The mark stood for data Pittari no longer has.
+    for (const stored of Object.values(state.cards))
+      if (stored.ownerId === userId)
+        stored.card = { ...stored.card, verified: false };
+    user.deletionRequestedAt = null;
+    this.saveState(state);
   }
 }

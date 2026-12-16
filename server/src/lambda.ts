@@ -1,13 +1,16 @@
 /** The entry point in AWS: API Gateway calls `handler` for every request. `template.yaml` sets it up. */
+import { InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { GetParameterCommand, SSMClient } from "@aws-sdk/client-ssm";
-import { createAccountApi } from "./accounts.ts";
 import { accountStorage } from "./accountStorage.ts";
-import { createCardApi } from "./cards.ts";
+import { createApp } from "./app.ts";
 import { cardStorage } from "./cardStorage.ts";
+import { noMailer, resend } from "./email.ts";
 import { createGoogle } from "./google.ts";
 import type { Log } from "./http.ts";
+import { stripe } from "./payments.ts";
+import { requestStorage } from "./requestStorage.ts";
 import { awsStorage } from "./storage.ts";
-import { createUploadApi } from "./uploads.ts";
+import type { VerifyReport } from "./verification.ts";
 
 /** The parts of an API Gateway HTTP API event (payload format 2.0) that are used here. */
 export interface HttpEvent {
@@ -18,76 +21,102 @@ export interface HttpEvent {
   requestContext: { http: { method: string; sourceIp: string } };
 }
 
+/**
+ * What the verifier sends when it is done. It calls this function directly, which only its own
+ * role is allowed to do, so nothing from the internet can look like one of these.
+ */
+export interface VerifierEvent {
+  verifierReport: VerifyReport;
+}
+
 function setting(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is not set`);
   return value;
 }
 
-/** Google's secret is kept encrypted in Parameter Store and read the first time someone needs it. */
-let secret: Promise<string> | undefined;
-function googleSecret(): Promise<string> {
-  secret ??= new SSMClient()
-    .send(new GetParameterCommand({ Name: setting("GOOGLE_SECRET_PARAMETER"), WithDecryption: true }))
-    .then(({ Parameter }) => Parameter!.Value!);
-  // A failed read is tried again next time instead of being remembered.
-  secret.catch(() => (secret = undefined));
-  return secret;
+/** Secrets are kept encrypted in Parameter Store and each is read the first time someone needs it. */
+const secrets = new Map<string, Promise<string>>();
+function secret(parameter: string): Promise<string> {
+  let value = secrets.get(parameter);
+  if (!value) {
+    value = new SSMClient()
+      .send(new GetParameterCommand({ Name: parameter, WithDecryption: true }))
+      .then(({ Parameter }) => Parameter!.Value!);
+    secrets.set(parameter, value);
+    // A failed read is tried again next time instead of being remembered.
+    value.catch(() => secrets.delete(parameter));
+  }
+  return value;
 }
 
 const webUrl = setting("WEB_URL").replace(/\/+$/, "");
-const googleClientId = process.env.GOOGLE_CLIENT_ID;
+const table = setting("TABLE");
 const log: Log = (line) => console.log(JSON.stringify(line));
+const {
+  GOOGLE_CLIENT_ID: googleClientId,
+  RESEND_KEY_PARAMETER: resendKey,
+  EMAIL_FROM: emailFrom,
+  STRIPE_KEY_PARAMETER: stripeKey,
+  STRIPE_WEBHOOK_PARAMETER: stripeWebhook,
+  VERIFIER_FUNCTION: verifier,
+} = process.env;
 
-const accountRecords = accountStorage({ table: setting("TABLE") });
+const lambda = new LambdaClient();
 
-const uploadStorage = awsStorage({
-  bucket: setting("BUCKET"),
-  table: setting("TABLE"),
-  dailyBytesPerNetwork: Number(setting("DAILY_BYTES_PER_NETWORK")),
-  dailyBytesTotal: Number(setting("DAILY_BYTES_TOTAL")),
-});
-
-const accounts = createAccountApi({
-  storage: accountRecords,
-  retireUpload: (upload, replacedBy, at) => uploadStorage.retire(upload, replacedBy, at),
+const app = createApp({
+  accounts: accountStorage({ table }),
+  cards: cardStorage({ table }),
+  requests: requestStorage({ table }),
+  uploads: awsStorage({
+    bucket: setting("BUCKET"),
+    table,
+    dailyBytesPerNetwork: Number(setting("DAILY_BYTES_PER_NETWORK")),
+    dailyBytesTotal: Number(setting("DAILY_BYTES_TOTAL")),
+  }),
   google: googleClientId
     ? createGoogle({
         clientId: googleClientId,
-        clientSecret: googleSecret,
+        clientSecret: () => secret(setting("GOOGLE_SECRET_PARAMETER")),
         redirectUri: `${webUrl}/auth/google/callback`,
       })
     : null,
-  log,
-});
-
-const uploads = createUploadApi({
-  storage: uploadStorage,
+  mailer:
+    resendKey && emailFrom
+      ? resend({ key: () => secret(resendKey), from: emailFrom, replyTo: process.env.TEAM_EMAIL || undefined })
+      : noMailer,
+  payments:
+    stripeKey && stripeWebhook
+      ? stripe({ key: () => secret(stripeKey), webhookSecret: () => secret(stripeWebhook) })
+      : null,
   webUrl,
   maxUploadBytes: Number(setting("MAX_UPLOAD_BYTES")),
+  teamEmail: process.env.TEAM_EMAIL || undefined,
+  admins: (process.env.ADMIN_EMAILS ?? "")
+    .split(",")
+    .map((email) => email.trim().toLowerCase())
+    .filter(Boolean),
+  async runVerifier(job) {
+    if (!verifier) throw new Error("VERIFIER_FUNCTION is not set");
+    // "Event" returns as soon as AWS has the job. The check itself takes minutes.
+    await lambda.send(
+      new InvokeCommand({ FunctionName: verifier, InvocationType: "Event", Payload: Buffer.from(JSON.stringify(job)) }),
+    );
+  },
   log,
 });
 
-const cards = createCardApi({
-  storage: cardStorage({ table: setting("TABLE") }),
-  accounts: accountRecords,
-  webUrl,
-  log,
-});
-
-function apiFor(path: string) {
-  if (/^\/(health$|v1\/uploads(\/|$))/.test(path)) return uploads;
-  if (/^\/v1\/(cards|card-claims|public|rubric)(\/|$)/.test(path)) return cards;
-  return accounts;
-}
-
-export async function handler(event: HttpEvent) {
+export async function handler(event: HttpEvent | VerifierEvent) {
+  if ("verifierReport" in event) {
+    await app.verified(event.verifierReport);
+    return { ok: true };
+  }
   const { method, sourceIp } = event.requestContext.http;
-  const api = apiFor(event.rawPath);
-  const { status, body } = await api({
+  const { status, body } = await app.handle({
     method,
     path: event.rawPath,
     authorization: event.headers.authorization,
+    signature: event.headers["stripe-signature"],
     body: event.isBase64Encoded ? Buffer.from(event.body ?? "", "base64").toString("utf8") : event.body,
     ip: sourceIp,
   });

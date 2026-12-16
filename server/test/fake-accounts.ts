@@ -9,6 +9,8 @@ export function memory() {
   const trips = new Map<string, GoogleTrip & { expiresAt: Date }>();
   const uploads = new Map<string, UploadRecord>();
   const tries = new Map<string, number>();
+  const confirmations = new Map<string, { userId: string; expiresAt: Date }>();
+  const queues = new Map<string, Set<string>>();
   const find = (match: (u: UserRecord) => boolean) => [...users.values()].find(match) ?? null;
   const change = (id: string, over: Partial<UserRecord>) => {
     const next = { ...users.get(id)!, ...over };
@@ -57,7 +59,7 @@ export function memory() {
       return trip && trip.expiresAt > now ? trip : null;
     },
     findClaim: async (key) => [...uploads.values()].find((u) => u.claimTokenHash === key) ?? null,
-    getUploads: async (ids) => ids.map((id) => uploads.get(id)!),
+    getUploads: async (ids) => ids.flatMap((id) => uploads.get(id) ?? []),
     async claim(uploadId, userId) {
       const upload = uploads.get(uploadId)!;
       if (upload.ownerId && upload.ownerId !== userId) return false;
@@ -65,6 +67,24 @@ export function memory() {
       change(userId, { uploads: new Set([...(users.get(userId)!.uploads ?? []), uploadId]) });
       return true;
     },
+    saveEmailConfirmation: async (key, userId, expiresAt) => void confirmations.set(key, { userId, expiresAt }),
+    async takeEmailConfirmation(key, now) {
+      const link = confirmations.get(key);
+      confirmations.delete(key);
+      return link && link.expiresAt > now ? link.userId : null;
+    },
+    confirmEmail: async (id, at) =>
+      change(id, { emailConfirmedAt: users.get(id)!.emailConfirmedAt ?? at.toISOString() }),
+    async requestDeletion(id, at) {
+      const user = users.get(id)!;
+      if (user.deletionRequestedAt && !user.deletionDoneAt) return user;
+      return change(id, { deletionRequestedAt: at.toISOString(), deletionDoneAt: undefined });
+    },
+    finishDeletion: async (id, at) => change(id, { deletionDoneAt: at.toISOString(), uploads: undefined }),
+    deleteUser: async (user) => void users.delete(user.id),
+    queueAdd: async (queue, id) => void queues.set(queue, new Set([...(queues.get(queue) ?? []), id])),
+    queueRemove: async (queue, id) => void queues.get(queue)?.delete(id),
+    queueList: async (queue) => [...(queues.get(queue) ?? [])].sort(),
   };
-  return { storage, users, sessions, uploads };
+  return { storage, users, sessions, uploads, queues };
 }

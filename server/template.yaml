@@ -1,8 +1,9 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
-  The Pittari server: accounts, task definitions, and uploads from the CLI, which go straight to a
-  private S3 bucket. This is everything that runs: one API, one function, one bucket and one table.
+  The Pittari server: accounts, task definitions, buyers' requests, and uploads from the CLI, which
+  go straight to a private S3 bucket. This is everything that runs: one API, the function behind it,
+  the verifier that checks uploads, one bucket and one table.
 
 Parameters:
   WebUrl:
@@ -31,6 +32,41 @@ Parameters:
     Default: /surrender/google-client-secret
     AllowedPattern: "/.+"
     Description: The name of the SecureString in Parameter Store that holds that client's secret.
+  EmailFrom:
+    Type: String
+    Default: ""
+    Description: Who emails come from, for example "Pittari <requests@pittari.com>". The domain has to be verified with Resend. Empty turns email off.
+  ResendKeyParameter:
+    Type: String
+    Default: /pittari/resend-api-key
+    AllowedPattern: "/.+"
+    Description: The name of the SecureString in Parameter Store that holds the Resend API key.
+  TeamEmail:
+    Type: String
+    Default: ""
+    Description: Where the founder hears about payments and deletion requests. Replies to any email go here too.
+  AdminEmails:
+    Type: String
+    Default: ""
+    Description: The addresses that may open the admin page, separated by commas. Empty means nobody.
+  StripeKeyParameter:
+    Type: String
+    Default: ""
+    Description: The name of the SecureString that holds the Stripe secret key, for example /pittari/stripe-secret-key. Empty turns payment off.
+  StripeWebhookParameter:
+    Type: String
+    Default: /pittari/stripe-webhook-secret
+    AllowedPattern: "/.+"
+    Description: The name of the SecureString that holds the signing secret of the Stripe webhook for /v1/stripe/webhook.
+  VerifierImage:
+    Type: String
+    Default: ""
+    Description: The verifier's container image in ECR, built from verifier/Dockerfile. Empty leaves uploads unchecked.
+  AnthropicKeyParameter:
+    Type: String
+    Default: /pittari/anthropic-api-key
+    AllowedPattern: "/.+"
+    Description: The name of the SecureString that holds the Anthropic API key the verifier reviews sessions with.
   ApiDomain:
     Type: String
     Default: ""
@@ -42,6 +78,9 @@ Parameters:
 
 Conditions:
   HasGoogle: !Not [!Equals [!Ref GoogleClientId, ""]]
+  HasEmail: !Not [!Equals [!Ref EmailFrom, ""]]
+  HasStripe: !Not [!Equals [!Ref StripeKeyParameter, ""]]
+  HasVerifier: !Not [!Equals [!Ref VerifierImage, ""]]
   HasDomain: !And
     - !Not [!Equals [!Ref ApiDomain, ""]]
     - !Not [!Equals [!Ref CertificateArn, ""]]
@@ -78,7 +117,7 @@ Resources:
             TagFilters:
               - Key: state
                 Value: unfinished
-          # A newer upload holds every task definition this one did.
+          # A newer upload holds every task definition this one did, or its owner had it deleted.
           - Id: delete-replaced-uploads
             Status: Enabled
             ExpirationInDays: 1
@@ -102,8 +141,9 @@ Resources:
               Bool:
                 aws:SecureTransport: "false"
 
-  # Uploads (size, checksum, status, counts, project names), accounts, task definitions and what buyers
-  # wrote to ask about a card. No session text, and passwords and tokens only as hashes.
+  # Uploads (size, checksum, status, counts, project names), accounts, task definitions and buyers'
+  # requests (name, email, what they need and offer). No session text, and passwords and sign-in
+  # tokens only as hashes.
   Records:
     Type: AWS::DynamoDB::Table
     DeletionPolicy: Retain
@@ -132,7 +172,7 @@ Resources:
         ThrottlingBurstLimit: 100
       CorsConfiguration:
         AllowOrigins: [!Ref WebUrl]
-        # DELETE is for a signed-in person deleting one of their task definitions.
+        # DELETE is for a signed-in person deleting one of their task definitions, or their account.
         AllowMethods: [GET, POST, DELETE]
         AllowHeaders: [authorization, content-type]
         MaxAge: 3600
@@ -161,6 +201,13 @@ Resources:
           DAILY_BYTES_TOTAL: !Ref DailyBytesTotal
           GOOGLE_CLIENT_ID: !Ref GoogleClientId
           GOOGLE_SECRET_PARAMETER: !Ref GoogleSecretParameter
+          EMAIL_FROM: !Ref EmailFrom
+          RESEND_KEY_PARAMETER: !If [HasEmail, !Ref ResendKeyParameter, ""]
+          TEAM_EMAIL: !Ref TeamEmail
+          ADMIN_EMAILS: !Ref AdminEmails
+          STRIPE_KEY_PARAMETER: !Ref StripeKeyParameter
+          STRIPE_WEBHOOK_PARAMETER: !If [HasStripe, !Ref StripeWebhookParameter, ""]
+          VERIFIER_FUNCTION: !If [HasVerifier, !Sub "${AWS::StackName}-verifier", ""]
       Events:
         Health:
           Type: HttpApi
@@ -231,9 +278,34 @@ Resources:
         RequestCard:
           Type: HttpApi
           Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/public/cards/{id}/requests" }
+        BuyerRequest:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/public/requests/{token}" }
+        BuyerRequestStep:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/public/requests/{token}/{step}" }
+        Request:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: "/v1/requests/{id}" }
+        RequestAnswer:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/requests/{id}/{answer}" }
+        StripeWebhook:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: /v1/stripe/webhook }
+        AdminQueue:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: GET, Path: /v1/admin/queue }
+        AdminStep:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: POST, Path: "/v1/admin/{proxy+}" }
+        DeleteAccount:
+          Type: HttpApi
+          Properties: { ApiId: !Ref Api, Method: DELETE, Path: /v1/account }
 
   # The server can add uploads but can't read, list or delete them: there is no s3:GetObject,
   # s3:ListBucket or s3:DeleteObject here. Keep it that way. It can't list the table either.
+  # Reading an upload is the verifier's job alone, further down.
   FunctionRole:
     Type: AWS::IAM::Role
     Properties:
@@ -267,9 +339,87 @@ Resources:
                   Action: ssm:GetParameter
                   Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${GoogleSecretParameter}"
                 - !Ref AWS::NoValue
+              - !If
+                - HasEmail
+                - Effect: Allow
+                  Action: ssm:GetParameter
+                  Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ResendKeyParameter}"
+                - !Ref AWS::NoValue
+              - !If
+                - HasStripe
+                - Effect: Allow
+                  Action: ssm:GetParameter
+                  Resource:
+                    - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${StripeKeyParameter}"
+                    - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${StripeWebhookParameter}"
+                - !Ref AWS::NoValue
+              # Starting the verifier is all the server can do with an upload. Named by hand, since
+              # the verifier's own role points back at this function.
+              - !If
+                - HasVerifier
+                - Effect: Allow
+                  Action: lambda:InvokeFunction
+                  Resource: !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-verifier"
+                - !Ref AWS::NoValue
 
-  # Upload, account and card ids, sizes, counts and kinds of error. Never an email address, and
-  # never the text of a card or of a buyer's request.
+  # The only code that reads an upload. It opens one bundle, scores its sessions with the same
+  # rubric code the CLI uses, and hands its findings to the function above. It can't write to the
+  # bucket, can't touch the table, and has no address on the internet.
+  Verifier:
+    Type: AWS::Serverless::Function
+    Condition: HasVerifier
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-verifier"
+      Description: Checks one upload against its task definitions and a buyer's criteria.
+      PackageType: Image
+      ImageUri: !Ref VerifierImage
+      Architectures: [arm64]
+      MemorySize: 3008
+      # A large upload takes minutes to fetch, and each session is reviewed by a model.
+      Timeout: 900
+      EphemeralStorage: { Size: 10240 }
+      Role: !GetAtt VerifierRole.Arn
+      LoggingConfig:
+        LogGroup: !Ref Logs
+      # One try. A check that fails is reported as failed, and the person uploads again.
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+      Environment:
+        Variables:
+          BUCKET: !Ref Uploads
+          API_FUNCTION: !Ref Function
+          ANTHROPIC_KEY_PARAMETER: !Ref AnthropicKeyParameter
+
+  VerifierRole:
+    Type: AWS::IAM::Role
+    Condition: HasVerifier
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: verifier
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${Uploads.Arn}/uploads/*/bundle.tar.zst"
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt Function.Arn
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${AnthropicKeyParameter}"
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+
+  # Upload, account, card and request ids, sizes, counts, amounts and kinds of error. Never an
+  # email address, and never the text of a card, of a buyer's request or of a session.
   Logs:
     Type: AWS::Logs::LogGroup
     Properties:

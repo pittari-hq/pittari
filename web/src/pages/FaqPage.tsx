@@ -35,7 +35,7 @@ export const FAQS: Array<{ question: string; answer: Point[] }> = [
   {
     question: "What's the catch?",
     answer: [
-      "80% of what the buyer pays goes to you. I keep 20% for finding buyers, negotiating and handling payments. You can get a quote and share task definitions for free.",
+      "I take no cut and cover the payment fee. If a buyer pays, you get the full amount. Getting a quote and sharing task definitions is free.",
     ],
   },
   {
@@ -44,7 +44,7 @@ export const FAQS: Array<{ question: string; answer: Point[] }> = [
       [
         "My goal is to be the most transparent way to sell your data.",
         [
-          "My fees are fixed and stated upfront.",
+          "I take no fee today. Before I add one, I'll ask you to accept a new seller agreement.",
           "I don't ask for exclusivity.",
           "You can review each task definition and its estimated value range on your computer before you decide what to upload.",
           <>
@@ -58,7 +58,7 @@ export const FAQS: Array<{ question: string; answer: Point[] }> = [
   {
     question: "What data gets uploaded?",
     answer: [
-      "Pittari gets only the task definitions you choose to upload. Each one lists a title, a summary and acceptance criteria, the agent and model, line, file and commit counts, scores and an estimated value range. Your code and session text are never included.",
+      "Your profile shows only the task definitions you add to it. Each one lists a title, a summary and acceptance criteria, the agent and model, line, file and commit counts, scores and an estimated value range. Your code and session text aren't in a task definition.",
       <>
         The CLI lists the coding agents you have installed and asks which one
         should write each title, summary and list of acceptance criteria. The
@@ -69,13 +69,23 @@ export const FAQS: Array<{ question: string; answer: Point[] }> = [
         leaves your computer.
       </>,
       "Read each task definition before you upload it.",
+      <>
+        You choose whether to upload your sessions and code, with{" "}
+        <code className={CODE}>pittari upload</code>. I share an upload with a
+        buyer only if you accept that buyer's offer and they pay.
+      </>,
     ],
   },
   {
     question: "Are the scores checked?",
     answer: [
-      "Not yet. Every task definition is marked Self-reported, because the numbers come from your own sessions on your computer.",
-      "A Verified mark is planned. You'd choose to upload the session and its code so I can check the numbers again.",
+      "A task definition starts as Self-reported.",
+      <>
+        Run <code className={CODE}>pittari upload</code> and I score the task
+        again from the sessions and code you send. If the session is the one
+        the task definition came from, it's marked Verified and shows the
+        scores from my check.
+      </>,
     ],
   },
   {
@@ -92,8 +102,17 @@ export const FAQS: Array<{ question: string; answer: Point[] }> = [
         your quote, choose which task definitions to upload to your profile, and
         share their links.
       </>,
-      "A buyer who wants the work a task definition describes sends you a request with their name, email and a message. You decide whether to sell.",
-      "Each sale is arranged separately, and nothing is handed over until you agree. You get 80% of what the buyer pays, within 7 days of the sale.",
+      "A buyer lists what they need and offers a price. I email you once they confirm the request from their own email.",
+      <>
+        The email has a request ID. Run{" "}
+        <code className={CODE}>pittari check rq_...</code> to check the task on
+        your computer. You can update your project to meet the buyer's
+        criteria. Then{" "}
+        <code className={CODE}>pittari upload --request rq_...</code> sends me
+        the task's sessions and code, and I check them against the same
+        criteria.
+      </>,
+      "You can accept or decline. Accepting lets me share that upload with that buyer only, and only after they pay. Once they pay, I review the sessions and code, remove the secrets and personal details I find, send them to the buyer and pay you the full amount within 7 days.",
     ],
   },
   {

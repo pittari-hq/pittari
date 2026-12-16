@@ -28,7 +28,7 @@ export interface Bounty {
 export const MAX_BOUNTIES = 20;
 export const MAX_BOUNTY_TITLE = 60;
 const MAX_ASK = 300;
-const MAX_USD = 100_000;
+export const MAX_USD = 100_000;
 /** Control characters, broken characters, and the ones that change the direction text is drawn in. */
 const UNSAFE = /[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u;
 

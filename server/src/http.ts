@@ -6,6 +6,8 @@ export interface ApiRequest {
   path: string;
   authorization?: string;
   body?: string;
+  /** The `stripe-signature` header. Only Stripe's own call has one. */
+  signature?: string;
   /** The caller's IP address, used only for limits, and only ever stored as a hash. */
   ip: string;
 }

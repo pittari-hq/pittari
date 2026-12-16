@@ -21,6 +21,7 @@ web/.vite/
 *.pittari.tar.zst
 *.bundle
 .pittari/
+server/.local/
 .env
 .env.local
 .DS_Store

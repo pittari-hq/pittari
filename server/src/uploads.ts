@@ -52,6 +52,22 @@ export interface UploadRecord {
   /** A newer upload from the same account holds all of its task definitions. Its files are then deleted. */
   replacedBy?: string;
   replacedAt?: string;
+  /** The buyer's request this upload answers. Its task's owner then gets the upload with no claim link. */
+  requestId?: string;
+  verification?: Verification;
+}
+
+/** How Pittari's own check of an upload stands. The CLI waits for it and prints it. */
+export interface Verification {
+  status: "running" | "done" | "failed";
+  startedAt: string;
+  finishedAt?: string;
+  /** Each task definition that was checked: whether it now carries the Verified mark, and if not, why. */
+  tasks?: { id: string; verified: boolean; problem?: string }[];
+  /** The request's criteria, in order. Null where the check couldn't tell. */
+  criteria?: (boolean | null)[];
+  /** Why nothing could be checked. */
+  problem?: string;
 }
 
 export interface StoredPart {
@@ -77,6 +93,7 @@ export interface Storage {
   joinParts(record: UploadRecord, parts: StoredPart[]): Promise<void>;
   /** Marks an upload replaced. A rule on the bucket deletes its files a day later. */
   retire(record: UploadRecord, replacedBy: string, at: Date): Promise<void>;
+  saveVerification(uploadId: string, verification: Verification): Promise<void>;
 }
 
 export interface UploadOptions {
@@ -84,6 +101,10 @@ export interface UploadOptions {
   /** Where claim links open, for example https://app.pittari.com. */
   webUrl: string;
   maxUploadBytes: number;
+  /** The task a request is for, or null when there is no such request to answer. */
+  requestTask?: (requestId: string) => Promise<string | null>;
+  /** Runs once an upload is whole. A failure here never fails the upload. */
+  completed?: (record: UploadRecord) => Promise<void>;
   log?: Log;
   now?: () => Date;
 }
@@ -113,6 +134,8 @@ export interface UploadSummary {
 
 export interface UploadTask {
   id: string;
+  /** The session the task definition came from, as the CLI named it. Missing from older uploads. */
+  fingerprint?: string;
   commitCount: number;
   /** Null when the CLI couldn't look them up. */
   pullRequestCount: number | null;
@@ -138,6 +161,7 @@ function summarizeTasks(manifest: Record<string, unknown>): UploadTask[] {
     seen.add(t.id);
     tasks.push({
       id: t.id,
+      ...(typeof t.fingerprint === "string" && /^[0-9a-f]{64}$/.test(t.fingerprint) && { fingerprint: t.fingerprint }),
       commitCount: whole(t.commitCount),
       pullRequestCount:
         t.pullRequestCount === null || t.pullRequestCount === undefined ? null : whole(t.pullRequestCount),
@@ -186,7 +210,7 @@ export function createUploadApi(options: UploadOptions) {
   const now = options.now ?? (() => new Date());
 
   async function start(req: ApiRequest): Promise<Reply> {
-    const { bundleSha256, sizeBytes, cliVersion, manifest } = parseBody(req.body);
+    const { bundleSha256, sizeBytes, cliVersion, manifest, requestId } = parseBody(req.body);
     if (typeof bundleSha256 !== "string" || !/^[0-9a-f]{64}$/.test(bundleSha256)) {
       throw new ApiError(400, "bundleSha256 must be a SHA-256 in lowercase hex.");
     }
@@ -214,6 +238,15 @@ export function createUploadApi(options: UploadOptions) {
       throw new ApiError(413, "The manifest is too large. Upload fewer task definitions at a time.");
     }
 
+    if (requestId !== undefined) {
+      const taskId =
+        typeof requestId === "string" && /^rq_[\w-]{1,64}$/.test(requestId) ? await options.requestTask?.(requestId) : null;
+      if (!taskId) throw new ApiError(404, "Request not found.");
+      if (!summary.tasks?.some((t) => t.id === taskId)) {
+        throw new ApiError(400, "This upload doesn't hold the task the request is for.");
+      }
+    }
+
     const at = now();
     if (!(await storage.reserve(networkOf(req.ip), sizeBytes, at))) {
       throw new ApiError(429, "Today's upload limit has been reached. Try again tomorrow.");
@@ -235,6 +268,7 @@ export function createUploadApi(options: UploadOptions) {
       claimTokenHash: hash(claimToken),
       createdAt: at.toISOString(),
       summary,
+      ...(typeof requestId === "string" && { requestId }),
     };
     await storage.saveManifest(id, manifest);
     await storage.createRecord(record);
@@ -269,7 +303,12 @@ export function createUploadApi(options: UploadOptions) {
   async function status(record: UploadRecord): Promise<Reply> {
     const reply = (state: string, completedParts: object[]): Reply => ({
       status: 200,
-      body: { status: state, partSizeBytes: record.partSizeBytes, completedParts },
+      body: {
+        status: state,
+        partSizeBytes: record.partSizeBytes,
+        completedParts,
+        verification: record.verification ?? null,
+      },
     });
     if (record.status === "complete") {
       // Every part counts as sent. A CLI that missed the last reply then has nothing left to
@@ -317,6 +356,11 @@ export function createUploadApi(options: UploadOptions) {
   async function finished(record: UploadRecord): Promise<Reply> {
     await storage.markComplete(record, now());
     log({ event: "upload.complete", uploadId: record.id, sizeBytes: record.sizeBytes });
+    try {
+      await options.completed?.({ ...record, status: "complete" });
+    } catch (err) {
+      log({ event: "upload.after_failed", uploadId: record.id, error: String(err) });
+    }
     return { status: 200, body: { status: "complete" } };
   }
 
