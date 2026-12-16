@@ -101,5 +101,6 @@ jobs:
               echo "$id is already on npm"
               continue
             fi
-            npm publish "$file" --access public
+            # The ./ keeps npm from reading "packages/<file>" as a GitHub owner/repo.
+            npm publish "./$file" --access public
           done
